@@ -35,6 +35,12 @@
 # never sees. A job that needs both must take them from one exchange, because Phone Home accepts
 # each identity token only once; `--json` is how a job does that.
 #
+# The answer must name the site under `site.url`. The verification workflow passes it to the runner
+# as PHV_SITE_URL, and the runner refuses to send anything to an origin on another host. An answer
+# that names no site is refused here.
+#
+# PHV_DASHBOARD_ORIGIN must be https, except for localhost or 127.0.0.1 in local work.
+#
 # With `--run-token`, prints the run token alone, and fails when Phone Home's answer carries none.
 # A caller that supplied its own PHV_TOKEN made no exchange and so has no run token: the caller's
 # token is printed instead, with a warning that Phone Home will stop accepting it for these
@@ -55,9 +61,22 @@ case "${1:-}" in
         ;;
 esac
 
+# Phone Home is reached over https, so no token travels in the clear. Plain http is allowed only for
+# a dashboard on this machine, for local work.
+if [ -n "${PHV_DASHBOARD_ORIGIN:-}" ]; then
+    if ! node -e '
+        let u;
+        try { u = new URL(process.argv[1]); } catch { process.exit(1); }
+        process.exit(u.protocol === "https:" || (u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname)) ? 0 : 1);
+    ' "$PHV_DASHBOARD_ORIGIN"; then
+        echo "::error::The dashboard origin '$PHV_DASHBOARD_ORIGIN' is not an https URL. Phone Home must be reached over https, except at localhost or 127.0.0.1 for local work." >&2
+        exit 1
+    fi
+fi
+
 if [ -n "${PHV_TOKEN:-}" ]; then
     if [ "$format" != "token" ]; then
-        echo "::warning::This run uses the Phone Home token the calling repository supplied, so it has no run token, and its requests to Phone Home are made with that site token. They will stop working once Phone Home requires run tokens. Remove the phonehome_token secret from the caller so the run obtains its tokens from Phone Home instead." >&2
+        echo "::warning::This run uses the Phone Home token the calling repository supplied, so it has no run token, and its requests to Phone Home are made with that site token. They will stop working once Phone Home requires run tokens. Phone Home also names no site for the run, so the runner cannot check that the origin it renders is that site's. Remove the phonehome_token secret from the caller so the run obtains its tokens from Phone Home instead." >&2
     fi
     case "$format" in
         json) node -e 'process.stdout.write(JSON.stringify({ token: process.argv[1] }))' "$PHV_TOKEN" ;;
@@ -108,6 +127,12 @@ process.stdin.on("data", (c) => b += c).on("end", () => {
     try { r = JSON.parse(b); } catch { r = null; }
     if (!r || typeof r.token !== "string" || r.token === "") {
         console.error("Phone Home answered the exchange without a site token.");
+        process.exit(1);
+    }
+    // The site Phone Home named is what the runner holds the origin to, so an answer without one
+    // is refused rather than letting a run proceed with nothing to check the origin against.
+    if (!r.site || typeof r.site.url !== "string" || r.site.url === "") {
+        console.error("Phone Home answered the exchange without naming the site, so the run cannot check where it may send the token.");
         process.exit(1);
     }
     const hasRunToken = typeof r.run_token === "string" && r.run_token !== "";

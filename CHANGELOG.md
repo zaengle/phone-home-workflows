@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.1
+
+This release hardens the shared workflows so that a pinned release tag fixes both the code that runs and where a site token can be sent. A site moves to it by changing only the tag in its callers, unless a caller passes `runner_ref`; the "Upgrading from 1.2.0" section of the README explains that case.
+
+### Removed
+
+- The `runner_ref` input is removed from `remediate.yml` and `site-verification.yml`. The runner is always checked out at `job.workflow_sha`, the commit the workflow file was read from, and the `check` job no longer publishes a `runner_ref` output.
+
+### Changed
+
+- Every job that checks out the runner now checks, before using it, that the checkout is `job.workflow_sha`, and stops with an error when it is not.
+- `ci/site-token.sh` now refuses an exchange answer that does not name the site under `site.url`, and refuses a dashboard origin that is not https, except for `localhost` or `127.0.0.1` in local work.
+- The verification job publishes the site Phone Home named as `PHV_SITE_URL`. When it is set, the runner refuses to start unless `PHV_ORIGIN`, and `PHV_API_ORIGIN` when it differs, is https on exactly that site's host and port. A run given its own `phonehome_token` has no named site, so it skips this check, and `site-token.sh` says so in its existing warning.
+- The runner refuses a `PHV_DASHBOARD_ORIGIN` that is not https, with the same exception for local work.
+- The token steps refuse, or in the pull request job drop with a warning, any value from the exchange that does not look like a token before it reaches `GITHUB_ENV`. The heredoc delimiters written to `GITHUB_ENV` and `GITHUB_OUTPUT` are now random rather than fixed.
+- Checkouts in jobs that push nothing keep no credentials, and `setup-php` is given no token in the job that runs Composer.
+- The runner's dependencies are installed with `npm ci --ignore-scripts`.
+- The example callers are pinned to `1.2.1`.
+
 ## 1.2.0
 
 This release hardens how the runner authenticates to Phone Home by keeping the site token and the token used for Phone Home apart. A site moves to it by changing only the tag in its callers; the "Upgrading from 1.1.0" section of the README explains the one case that needs more.

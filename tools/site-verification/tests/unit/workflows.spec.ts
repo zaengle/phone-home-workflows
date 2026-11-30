@@ -91,17 +91,73 @@ test('the pull request is opened whatever the verification concluded, as long as
     expect(remediate).not.toContain('continue-on-error');
 });
 
-test('the runner follows the workflow file it was released with', () => {
+test('the runner is always the commit the workflow file was read from, and a caller cannot choose another', () => {
     // `job.workflow_sha` is the documented context; `github.job_workflow_sha` does not exist and
     // an earlier version of this file asserted it into place.
-    expect(remediate).toContain('RUNNER_REF: ${{ inputs.runner_ref || job.workflow_sha }}');
-    expect(remediate).toContain('runner_ref=$RUNNER_REF');
     expect(remediate).not.toContain('job_workflow_sha');
-    // Every checkout of the runner (prepare, deploy and pull_request) takes the pinned commit.
-    expect(remediate.match(/^\s+repository: zaengle\/phone-home-workflows$/gm)?.length ?? 0).toBe(3);
-    expect(remediate.match(/^\s+repository: zaengle\/phone-home-workflows\n\s+ref: \$\{\{ needs\.check\.outputs\.runner_ref \}\}$/gm)?.length ?? 0).toBe(3);
-    expect(remediate.match(/^\s+runner_ref: \$\{\{ needs\.check\.outputs\.runner_ref \}\}$/gm)?.length ?? 0).toBe(2);
-    expect(verification).toContain('${{ inputs.runner_ref || job.workflow_sha }}');
+    for (const workflow of [remediate, verification]) {
+        expect(workflow).not.toContain('runner_ref');
+        expect(workflow).not.toContain('RUNNER_REF');
+    }
+    // Every checkout of the runner (prepare, deploy and pull_request, and the verification job) takes
+    // the workflow's own commit directly.
+    for (const [workflow, count] of [[remediate, 3], [verification, 1]] as const) {
+        expect(workflow.match(/^\s+repository: zaengle\/phone-home-workflows$/gm)?.length ?? 0).toBe(count);
+        expect(workflow.match(/^\s+repository: zaengle\/phone-home-workflows\n\s+(?:#.*\n\s+)*ref: \$\{\{ job\.workflow_sha \}\}$/gm)?.length ?? 0).toBe(count);
+    }
+});
+
+test('each runner checkout is followed by a check that it is the workflow\'s own commit', () => {
+    const jobs: [string, string, string][] = [
+        ['prepare', job('prepare'), '.phonehome-runner'],
+        ['deploy', job('deploy'), 'runner'],
+        ['pull_request', job('pull_request'), 'runner'],
+        ['verify (site-verification.yml)', verificationJob(), 'runner'],
+    ];
+    for (const [name, text, path] of jobs) {
+        const steps = text.split(/\n {6}- /);
+        const checkout = steps.findIndex((step) => step.includes('repository: zaengle/phone-home-workflows'));
+        expect(checkout, name).toBeGreaterThan(-1);
+        // The very next step, before anything from the runner runs or any token is obtained.
+        expect(steps[checkout + 1], name).toMatch(/^name: Check the runner is this workflow's own commit\n/);
+        expect(steps[checkout + 1], name).toContain('EXPECTED: ${{ job.workflow_sha }}');
+        expect(steps[checkout + 1], name).toContain(`git -C ${path} rev-parse HEAD`);
+    }
+
+    const script = stepScript(verificationJob(), "Check the runner is this workflow's own commit");
+    const repo = mkdtempSync(join(tmpdir(), 'phv-runner-'));
+    const git = (...args: string[]) => spawnSync('git', ['-C', join(repo, 'runner'), '-c', 'user.email=t@example.com', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
+    spawnSync('git', ['init', '-q', join(repo, 'runner')]);
+    git('commit', '-q', '--allow-empty', '-m', 'one');
+    const head = git('rev-parse', 'HEAD').stdout.trim();
+    const check = (expected: string) => spawnSync('bash', ['-e', '-c', script], { cwd: repo, env: { PATH: process.env.PATH ?? '', EXPECTED: expected }, encoding: 'utf8' });
+
+    expect(check(head).status).toBe(0);
+    const other = check('0'.repeat(40));
+    expect(other.status).toBe(1);
+    expect(other.stdout).toContain('::error::');
+});
+
+test('no job that pushes nothing keeps a token in a checkout', () => {
+    // `check` deletes a leftover branch and `push` pushes the remediation; nothing else writes.
+    for (const name of jobNames(remediate).filter((name) => !['check', 'push'].includes(name))) {
+        const checkouts = job(name).split(/\n {6}- /).filter((step) => /uses: actions\/checkout@/.test(step));
+        for (const step of checkouts) {
+            expect(step, name).toContain('persist-credentials: false');
+        }
+    }
+    for (const step of verificationJob().split(/\n {6}- /).filter((step) => /uses: actions\/checkout@/.test(step))) {
+        expect(step).toContain('persist-credentials: false');
+    }
+});
+
+test('setup-php is handed no token in the job that runs Composer', () => {
+    expect(job('prepare')).toMatch(/uses: shivammathur\/setup-php@[0-9a-f]{40}.*\n\s+with:\n(?:\s+.*\n)*?\s+github-token: ''\n/);
+});
+
+test('the runner\'s dependencies are installed without running their install scripts', () => {
+    expect(code(verificationJob())).toContain('run: npm ci --ignore-scripts');
+    expect(code(verificationJob())).not.toMatch(/run: npm ci\s*$/m);
 });
 
 test('the comparison is told which package must have moved', () => {
@@ -235,7 +291,7 @@ test('the example callers pin the shared workflows to one release tag, never a b
     const refs = examples.flatMap((text) => [...text.matchAll(/uses: zaengle\/phone-home-workflows\/\.github\/workflows\/[a-z-]+\.yml@(\S+)/g)].map((match) => match[1]));
 
     expect(refs).toHaveLength(3);
-    expect(new Set(refs)).toEqual(new Set(['1.2.0']));
+    expect(new Set(refs)).toEqual(new Set(['1.2.1']));
 });
 
 test('every step that touches composer.json or composer.lock runs inside working_directory', () => {
@@ -618,21 +674,51 @@ test('the verification job masks and publishes both tokens from its one exchange
         return { status: run.status, stdout: run.stdout, stderr: run.stderr, env: readFileSync(env, 'utf8'), calls: readFileSync(calls, 'utf8') };
     };
 
-    const both = obtain(JSON.stringify({ token: 'site-token', run_token: 'run-token', run_token_expires_at: '2026-12-01T12:00:00Z' }));
+    const both = obtain(JSON.stringify({ token: 'site-token', run_token: 'run-token', run_token_expires_at: '2026-12-01T12:00:00Z', site: { id: 3, url: 'https://staging.example/' } }));
     expect(both.status, both.stderr).toBe(0);
     expect(both.calls).toBe('--json\n');
     expect(both.stdout).toContain('::add-mask::site-token');
     expect(both.stdout).toContain('::add-mask::run-token');
-    expect(both.env).toContain('PHV_TOKEN<<PHV_EOF\nsite-token\nPHV_EOF\n');
-    expect(both.env).toContain('PHV_RUN_TOKEN<<PHV_EOF\nrun-token\nPHV_EOF\n');
+    expect(envBlocks(both.env)).toEqual({ PHV_TOKEN: 'site-token', PHV_RUN_TOKEN: 'run-token', PHV_SITE_URL: 'https://staging.example/' });
 
-    // A caller's own secret makes no exchange, so there is no run token to publish and the runner
-    // falls back to the site token.
+    // Each block has its own delimiter, and none is a fixed word a value could contain.
+    const delimiters = [...both.env.matchAll(/^[A-Z_]+<<(\S+)$/gm)].map((match) => match[1]);
+    expect(delimiters).toHaveLength(3);
+    expect(new Set(delimiters).size).toBe(3);
+    for (const delimiter of delimiters) {
+        expect(delimiter).toMatch(/^PHV_[0-9a-f]{32}$/);
+    }
+    expect(both.env).not.toContain('PHV_EOF');
+
+    // A caller's own secret makes no exchange, so there is no run token and no named site to
+    // publish, and the runner falls back to the site token.
     const siteOnly = obtain(JSON.stringify({ token: 'site-token' }));
     expect(siteOnly.status, siteOnly.stderr).toBe(0);
-    expect(siteOnly.env).toContain('PHV_TOKEN<<PHV_EOF\nsite-token\nPHV_EOF\n');
-    expect(siteOnly.env).not.toContain('PHV_RUN_TOKEN');
+    expect(envBlocks(siteOnly.env)).toEqual({ PHV_TOKEN: 'site-token' });
+
+    // A value that is not plainly a token never reaches GITHUB_ENV.
+    for (const answer of [
+        { token: 'site-token\nPHV_ORIGIN=https://elsewhere.example' },
+        { token: 'site token' },
+        { token: 'site-token', run_token: 'run-token\nX=1' },
+        { token: 'site-token', cloudflare_access: { client_id: 'id', client_secret: 'se\ncret' } },
+        { token: 42 },
+    ]) {
+        const refused = obtain(JSON.stringify(answer));
+        expect(refused.status, JSON.stringify(answer)).not.toBe(0);
+        expect(refused.stdout).toContain('::error::');
+        expect(refused.env).not.toContain('X=1');
+        expect(refused.env).not.toContain('elsewhere');
+    }
+    const badSite = obtain(JSON.stringify({ token: 'site-token', site: { url: 'https://staging.example\nPHV_X=1' } }));
+    expect(badSite.status).not.toBe(0);
+    expect(badSite.env).not.toContain('PHV_SITE_URL');
 });
+
+/** The variables a step wrote to GITHUB_ENV in heredoc form, by name. */
+function envBlocks(text: string): Record<string, string> {
+    return Object.fromEntries([...text.matchAll(/^([A-Z_]+)<<(\S+)\n([\s\S]*?)\n\2\n/gm)].map((match) => [match[1], match[3]]));
+}
 
 test('the pull request job sends Phone Home the run token, or the site token only when there is none', () => {
     const pullRequest = job('pull_request');
@@ -672,4 +758,42 @@ test('the pull request job sends Phone Home the run token, or the site token onl
     expect(none.status).toBe(0);
     expect(none.stdout).toContain('::warning::No token could be obtained');
     expect(none.env).toBe('PHV_DASHBOARD_TOKEN=\n');
+
+    // A value that is not plainly a token is dropped, never written, and the other one is used.
+    const badRun = obtain(JSON.stringify({ token: 'site-token', run_token: 'run-token\nPHV_X=1' }));
+    expect(badRun.status).toBe(0);
+    expect(badRun.env).toBe('PHV_DASHBOARD_TOKEN=site-token\n');
+    const badBoth = obtain(JSON.stringify({ token: 'site token', run_token: 'run token' }));
+    expect(badBoth.status).toBe(0);
+    expect(badBoth.env).toBe('PHV_DASHBOARD_TOKEN=\n');
+});
+
+test('the assessment is written to the step output under a delimiter nobody can predict', () => {
+    const script = stepScript(job('pull_request'), 'Read the assessment behind the patch');
+    expect(script).not.toContain("'CONTEXT'");
+
+    const temp = mkdtempSync(join(tmpdir(), 'phv-context-'));
+    const bin = join(temp, 'bin');
+    spawnSync('mkdir', ['-p', bin]);
+    // Phone Home's answer, which here tries to end the block early with the old fixed delimiter.
+    writeFileSync(join(bin, 'curl'), `#!/usr/bin/env bash\nprintf '%s' '{"a":1}\nCONTEXT\nverdict=passed'\n`);
+    spawnSync('chmod', ['+x', join(bin, 'curl')]);
+    const outputs = join(temp, 'outputs');
+    const write = () => {
+        writeFileSync(outputs, '');
+        const run = spawnSync('bash', ['-e', '-c', script], {
+            cwd: temp,
+            env: { PATH: `${bin}:${process.env.PATH ?? ''}`, GITHUB_OUTPUT: outputs, PHV_DASHBOARD_TOKEN: 't', DASHBOARD_ORIGIN: 'https://ph.example', PATCH_ID: '1', SITE_ID: '2' },
+            encoding: 'utf8',
+        });
+        expect(run.status, run.stderr).toBe(0);
+
+        return readFileSync(outputs, 'utf8');
+    };
+
+    const first = write();
+    const match = first.match(/^json<<(CONTEXT_[0-9a-f]{32})\n([\s\S]*)\n\1\n$/);
+    expect(match).not.toBeNull();
+    expect(match?.[2]).toBe('{"a":1}\nCONTEXT\nverdict=passed');
+    expect(write().split('\n')[0]).not.toBe(first.split('\n')[0]);
 });

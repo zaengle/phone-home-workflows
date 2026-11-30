@@ -161,6 +161,66 @@ export function dashboardToken(config: Pick<RunConfig, 'token' | 'runToken'>): s
     return config.runToken ?? config.token;
 }
 
+/**
+ * Why the run may not send its credentials to `origin` and `apiOrigin`, or null when it may.
+ *
+ * `siteUrl` is the site Phone Home named when it handed the run its token. The token belongs to that
+ * site, so both origins must be https on exactly its host and port. Hosts are compared exactly:
+ * `www.example.com` and `example.com` are different sites, and a trailing slash or a path on any of
+ * the three makes no difference. A separate `apiOrigin` is held to the same rule, so it cannot carry
+ * the token to another host either.
+ */
+export function siteBindingError(origin: string, apiOrigin: string, siteUrl: string): string | null {
+    let site: URL;
+    try {
+        site = new URL(siteUrl);
+    } catch {
+        return `Phone Home named the site as "${siteUrl}", which is not a URL, so the run cannot check where it may send the token.`;
+    }
+
+    const check = (name: string, value: string): string | null => {
+        let target: URL;
+        try {
+            target = new URL(value);
+        } catch {
+            return `${name} "${value}" is not a URL.`;
+        }
+        if (target.protocol !== 'https:' || site.protocol !== 'https:') {
+            return `${name} ${target.origin} and the site Phone Home named, ${site.origin}, must both be https.`;
+        }
+        if (target.host !== site.host) {
+            return `${name} ${target.origin} is not the site Phone Home named for this run, ${site.origin}. The token is only sent to that site's own host.`;
+        }
+
+        return null;
+    };
+
+    const originError = check('The origin', origin);
+    if (originError !== null) {
+        return originError;
+    }
+
+    return apiOrigin === origin ? null : check('The API origin', apiOrigin);
+}
+
+/**
+ * Why the dashboard origin is refused, or null. Phone Home is reached over https; plain http is
+ * allowed only on this machine, for local work.
+ */
+export function dashboardOriginError(dashboardOrigin: string): string | null {
+    let target: URL;
+    try {
+        target = new URL(dashboardOrigin);
+    } catch {
+        return `PHV_DASHBOARD_ORIGIN "${dashboardOrigin}" is not a URL.`;
+    }
+    if (target.protocol === 'https:' || (target.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(target.hostname))) {
+        return null;
+    }
+
+    return `PHV_DASHBOARD_ORIGIN ${target.origin} is not https. Phone Home must be reached over https, except at localhost or 127.0.0.1 for local work.`;
+}
+
 function required(name: string): string {
     const value = process.env[name];
 
@@ -210,14 +270,25 @@ export function runConfig(): RunConfig {
     // "local" would otherwise let one site's baseline sit where another site's run expects to find
     // it, and a comparison across the two would look like an ordinary pass.
     const cfAccess = cfAccessToken();
+    // A workflow passes this input through even when the caller left it empty, so an empty
+    // string means "same as the site", not "the empty origin".
+    const apiOrigin = (process.env.PHV_API_ORIGIN || origin).replace(/\/+$/, '');
+    const dashboardOrigin = process.env.PHV_DASHBOARD_ORIGIN?.replace(/\/+$/, '') || null;
+
+    // Checked before anything is sent anywhere. A run that holds no named site, such as a local run
+    // or one given the repository's own token, skips the binding; the token step warned about that.
+    const refusal = (dashboardOrigin === null ? null : dashboardOriginError(dashboardOrigin))
+        ?? (process.env.PHV_SITE_URL?.trim() ? siteBindingError(origin, apiOrigin, process.env.PHV_SITE_URL.trim()) : null);
+    if (refusal !== null) {
+        throw new Error(`Refusing to run: ${refusal}`);
+    }
+
     const siteKey = new URL(origin).host.replace(/[^a-z0-9.-]/gi, '_');
 
     cached = {
         mode,
         origin,
-        // A workflow passes this input through even when the caller left it empty, so an empty
-        // string means "same as the site", not "the empty origin".
-        apiOrigin: (process.env.PHV_API_ORIGIN || origin).replace(/\/+$/, ''),
+        apiOrigin,
         token: required('PHV_TOKEN'),
         // A workflow can publish an empty value when the exchange carried no run token, so an empty
         // string means "none", not "the empty token".
@@ -231,7 +302,7 @@ export function runConfig(): RunConfig {
         // a spurious change weeks later when nobody is expecting it.
         stabilitySamples: Math.max(1, Number(process.env.PHV_STABILITY_SAMPLES ?? 5)),
         replace: process.env.PHV_REPLACE === '1',
-        dashboardOrigin: process.env.PHV_DASHBOARD_ORIGIN?.replace(/\/+$/, '') || null,
+        dashboardOrigin,
         dashboardInsecureTls: process.env.PHV_DASHBOARD_INSECURE_TLS === '1',
         patchId: Number.isInteger(Number(process.env.PHV_PATCH_ID)) && process.env.PHV_PATCH_ID ? Number(process.env.PHV_PATCH_ID) : null,
         basicAuth: process.env.PHV_BASIC_AUTH_USER

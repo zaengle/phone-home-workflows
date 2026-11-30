@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { cfAccessHeaders, continueWithAccess } from '../../src/access';
-import { dashboardToken, siteAccessHeaders } from '../../src/config';
+import { dashboardOriginError, dashboardToken, siteAccessHeaders, siteBindingError } from '../../src/config';
 import { bundlePaths, fetchReport, isAbort, postArtifact, USER_AGENT } from '../../src/manifest';
 
 test('the plugin API receives both staging basic auth and the Phone Home token', async () => {
@@ -279,6 +279,117 @@ test('every call to Phone Home in the runner takes its token from dashboardToken
     for (const args of calls('fetchReport')) {
         expect(args).toContain('config.token');
         expect(args).not.toContain('dashboardToken');
+    }
+});
+
+test.describe('the site Phone Home named', () => {
+    test('accepts an origin on exactly its host, whatever the trailing slash or path', () => {
+        // The live callers' origins against the sites Phone Home holds for them.
+        for (const [origin, site] of [
+            ['https://zaengle.com', 'https://zaengle.com/'],
+            ['https://staging.zaengle.com', 'https://staging.zaengle.com/'],
+            ['https://garbanzo.work', 'https://garbanzo.work'],
+            ['https://garbanzo.work', 'https://GARBANZO.work/some/path'],
+            ['https://example.com:8443', 'https://example.com:8443/'],
+            ['https://example.com:443', 'https://example.com'],
+        ]) {
+            expect(siteBindingError(origin, origin, site), `${origin} for ${site}`).toBeNull();
+        }
+    });
+
+    test('refuses an origin on another host, scheme or port, and compares www exactly', () => {
+        for (const [origin, site] of [
+            ['https://elsewhere.example', 'https://staging.example/'],
+            ['https://staging.example.attacker.example', 'https://staging.example/'],
+            ['https://www.zaengle.com', 'https://zaengle.com/'],
+            ['https://zaengle.com', 'https://www.zaengle.com/'],
+            ['http://staging.example', 'https://staging.example/'],
+            ['https://staging.example', 'http://staging.example/'],
+            ['https://staging.example:8443', 'https://staging.example/'],
+            ['https://staging.example', 'not a url'],
+        ]) {
+            expect(siteBindingError(origin, origin, site), `${origin} for ${site}`).not.toBeNull();
+        }
+    });
+
+    test('holds a separate API origin to the same host', () => {
+        expect(siteBindingError('https://staging.example', 'https://staging.example', 'https://staging.example/')).toBeNull();
+        expect(siteBindingError('https://staging.example', 'https://api.example', 'https://staging.example/')).toContain('The API origin');
+        expect(siteBindingError('https://staging.example', 'http://staging.example', 'https://staging.example/')).toContain('The API origin');
+    });
+
+    async function loadWithSite(env: Record<string, string>) {
+        const requests: string[] = [];
+        const server = await listen((request, response) => {
+            requests.push(request.url ?? '');
+            response.writeHead(404).end();
+        });
+        const runId = `binding-${process.pid}-${Object.values(env).join('-').replace(/[^a-z0-9]/gi, '_')}`;
+        try {
+            const result = await new Promise<{ status: number; stderr: string; stdout: string }>((resolve) => {
+                execFile(process.execPath, ['node_modules/playwright/cli.js', 'test', '--list'], {
+                    cwd: runner,
+                    env: {
+                        ...process.env,
+                        PHV_BUNDLE_OWNER: undefined,
+                        PHV_MODE: 'capture', PHV_RUN_ID: runId, PHV_TOKEN: 'site-token', PHV_REPLACE: '0',
+                        PHV_DASHBOARD_ORIGIN: `http://127.0.0.1:${server.port}`,
+                        ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.replace('{port}', String(server.port))])),
+                    },
+                    timeout: 15_000,
+                }, (error, stdout, stderr) => resolve({ status: error ? 1 : 0, stdout, stderr }));
+            });
+
+            return { ...result, requests };
+        } finally {
+            for (const origin of Object.values(env).filter((value) => value.startsWith('http'))) {
+                try {
+                    rmSync(join(runner, 'runs', new URL(origin.replace('{port}', String(server.port))).host.replace(/[^a-z0-9.-]/gi, '_'), runId), { recursive: true, force: true });
+                } catch {
+                    // Not a URL the runner would have made a bundle for.
+                }
+            }
+            await close(server.server);
+        }
+    }
+
+    test('a run whose origin is not the named site stops before anything is sent anywhere', async () => {
+        // The stand-in serves as both the dashboard and the origin being rendered; nothing may reach it.
+        for (const env of [
+            { PHV_ORIGIN: 'http://127.0.0.1:{port}', PHV_SITE_URL: 'https://staging.example/' },
+            { PHV_ORIGIN: 'https://staging.example', PHV_API_ORIGIN: 'http://127.0.0.1:{port}', PHV_SITE_URL: 'https://staging.example/' },
+        ]) {
+            const result = await loadWithSite(env);
+
+            expect(result.status, JSON.stringify(env)).toBe(1);
+            expect(result.stdout + result.stderr).toContain('Refusing to run');
+            expect(result.requests).toEqual([]);
+        }
+    });
+
+    test('a run whose origin is the named site starts', async () => {
+        // Nothing listens on the origin, so the manifest read fails and the run would end inconclusive,
+        // but the configuration is accepted and the dashboard is asked about the baseline.
+        const result = await loadWithSite({ PHV_ORIGIN: 'https://127.0.0.1:1', PHV_SITE_URL: 'https://127.0.0.1:1/' });
+
+        expect(result.stdout + result.stderr).not.toContain('Refusing to run');
+        expect(result.requests.some((path) => path.startsWith('/api/verification-baselines/'))).toBe(true);
+    });
+
+    test('a run with no named site, as with the repository\'s own token, is not held to one', async () => {
+        const result = await loadWithSite({ PHV_ORIGIN: 'http://127.0.0.1:1' });
+
+        expect(result.stdout + result.stderr).not.toContain('Refusing to run');
+        expect(result.requests.some((path) => path.startsWith('/api/verification-baselines/'))).toBe(true);
+    });
+});
+
+test('the dashboard must be https, except on this machine', () => {
+    for (const ok of ['https://phone-home.example', 'http://localhost:8080', 'http://127.0.0.1:9000']) {
+        expect(dashboardOriginError(ok), ok).toBeNull();
+    }
+    for (const bad of ['http://phone-home.example', 'http://localhost.example', 'ftp://phone-home.example', 'not a url']) {
+        expect(dashboardOriginError(bad), bad).not.toBeNull();
     }
 });
 
