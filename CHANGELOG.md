@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0
+
+This release hardens how the runner authenticates to Phone Home by keeping the site token and the token used for Phone Home apart. A site moves to it by changing only the tag in its callers; the "Upgrading from 1.1.0" section of the README explains the one case that needs more.
+
+### Changed
+
+- `ci/site-token.sh --json` now passes through the `run_token` and `run_token_expires_at` fields that Phone Home returns from the token exchange, alongside the site token. The default output, the site token alone, is unchanged.
+- `ci/site-token.sh` accepts a new `--run-token` option that prints the run token alone, and fails with a clear message when Phone Home's answer carries none. When the caller supplied its own `PHV_TOKEN`, it prints that token instead and writes a warning that the run's requests to Phone Home will stop working once Phone Home requires run tokens. The same warning is written for `--json` in that case, and an unknown option is now refused.
+- The verification job in `site-verification.yml` takes both tokens from its single exchange, masks both, and publishes the run token as `PHV_RUN_TOKEN` beside `PHV_TOKEN`.
+- The pull request job in `remediate.yml` now makes its single exchange with `--json`, masks both tokens, and sends Phone Home the run token when reading the assessment behind a patch and when recording the pull request. It sends the site token only when there is no run token, and it no longer keeps the site token in its environment, because it never talks to the site.
+- The runner sends the run token, when `PHV_RUN_TOKEN` is set, on every request to Phone Home: the baseline check, the baseline upload and its seal, the baseline download, the result report and the screenshot uploads. It still sends the site token on every request to the site's plugin API, and never sends the run token there. The choice is made in one place, `dashboardToken()` in `src/config.ts`, and without a run token Phone Home is sent the site token as before.
+- The example callers are pinned to `1.2.0`.
+
+### Deprecated
+
+- Passing a `phonehome_token` secret to the shared workflows still works, but such a run makes no exchange and receives no run token, so it authenticates to Phone Home with the site token and warns that this will stop working once Phone Home requires run tokens. Sites should link their repository in Phone Home and remove the secret.
+
 ## 1.1.0
 
 This release hardens how the shared workflows obtain a site token and how they write to a site's repository. A site must change its callers and create GitHub environments before it moves to this tag; the "Upgrading from 1.0.0" section of the README lists exactly what to change.

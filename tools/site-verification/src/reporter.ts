@@ -1,7 +1,7 @@
 import type { FullResult, Reporter, TestCase, TestResult } from '@playwright/test/reporter';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runConfig } from './config';
+import { dashboardToken, runConfig } from './config';
 import type { DeployConfirmation } from './deployed';
 import { bundlePaths, findArtifacts, postArtifact, pushBaseline, reportRun, type CaptureRecord, type EnvironmentDelta } from './manifest';
 
@@ -229,7 +229,7 @@ export default class VerificationReporter implements Reporter {
             return;
         }
 
-        const outcome = await reportRun(this.config.dashboardOrigin, this.config.token, report, this.config.dashboardInsecureTls);
+        const outcome = await reportRun(this.config.dashboardOrigin, dashboardToken(this.config), report, this.config.dashboardInsecureTls);
 
         process.stdout.write(
             outcome.ok
@@ -259,7 +259,7 @@ export default class VerificationReporter implements Reporter {
 
         const pushed = await pushBaseline(
             this.config.dashboardOrigin,
-            this.config.token,
+            dashboardToken(this.config),
             this.config.runId,
             this.config.bundleDir,
             this.config.dashboardInsecureTls,
@@ -310,7 +310,7 @@ export default class VerificationReporter implements Reporter {
                 const response = await postArtifact(
                     this.config.dashboardOrigin as string,
                     runId,
-                    this.config.token,
+                    dashboardToken(this.config),
                     artifact,
                     this.config.dashboardInsecureTls,
                 );

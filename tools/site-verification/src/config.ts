@@ -17,7 +17,17 @@ export interface RunConfig {
     origin: string;
     /** Origin of the Phone Home plugin API. Defaults to the site origin. */
     apiOrigin: string;
+    /**
+     * The site token, which the site's plugin API accepts. Sent to the plugin API and, only when the
+     * run holds no run token, to Phone Home.
+     */
     token: string;
+    /**
+     * A short-lived token Phone Home issued for this run, which Phone Home accepts in place of the
+     * site token. Never sent to the site. Null when the run made no exchange, as when the caller
+     * supplied its own site token, and then Phone Home is sent the site token instead.
+     */
+    runToken: string | null;
     /** Identifies the frozen bundle. `compare` must be given the id its baseline was captured under. */
     runId: string;
     bundleDir: string;
@@ -139,6 +149,18 @@ export function siteAccessHeaders(config: Pick<RunConfig, 'basicAuth' | 'cfAcces
     };
 }
 
+/**
+ * The token to send with a request to Phone Home: the run token when the run holds one, otherwise
+ * the site token.
+ *
+ * Every request to the dashboard takes its token from here, and every request to the site's plugin
+ * API takes `config.token` directly, so the run token can never reach the site and the site token
+ * reaches Phone Home only when there is no run token to send in its place.
+ */
+export function dashboardToken(config: Pick<RunConfig, 'token' | 'runToken'>): string {
+    return config.runToken ?? config.token;
+}
+
 function required(name: string): string {
     const value = process.env[name];
 
@@ -197,6 +219,9 @@ export function runConfig(): RunConfig {
         // string means "same as the site", not "the empty origin".
         apiOrigin: (process.env.PHV_API_ORIGIN || origin).replace(/\/+$/, ''),
         token: required('PHV_TOKEN'),
+        // A workflow can publish an empty value when the exchange carried no run token, so an empty
+        // string means "none", not "the empty token".
+        runToken: process.env.PHV_RUN_TOKEN?.trim() || null,
         runId,
         insecureTls: process.env.PHV_INSECURE_TLS === '1',
         fullPage: process.env.PHV_FULL_PAGE === '1',
