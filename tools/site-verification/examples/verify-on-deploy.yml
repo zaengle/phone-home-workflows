@@ -15,8 +15,10 @@
 # What this needs before it will run:
 #
 #   * Nothing secret from Phone Home. With `id-token: write` below, each job proves it is a run of
-#     this repository and Phone Home hands it the linked site's token. A repository Phone Home
-#     has not linked can set a PHONEHOME_TOKEN secret instead and pass it as phonehome_token.
+#     this repository and Phone Home hands it the linked site's token, with a short-lived run token
+#     for the run's own requests to Phone Home. A repository Phone Home has not linked can set a
+#     PHONEHOME_TOKEN secret instead and pass it as phonehome_token, but such a run gets no run
+#     token and will stop working once Phone Home requires one, so prefer linking the repository.
 #   * Secrets STAGING_BASIC_AUTH_USER / _PASSWORD — only if the environment sits behind an auth
 #     prompt, which staging commonly does. Without them the runner photographs the prompt and
 #     reports a missing required element on every page.
@@ -26,6 +28,15 @@
 #     Service Auth policy. Without it the runner photographs Access's login page instead of each page.
 #   * The site's plugin configured with a `verification` block, and reporting api_version 1.5.0 or
 #     later. A site that has not opted in is reported as disabled, not as an empty passing suite.
+#   * A GitHub environment for the environment being verified, named in `environment` below and
+#     linked to the site in Phone Home. Each job runs in it, and Phone Home hands a run only the
+#     token of the site that environment is linked to. Create it once in Settings, under
+#     Environments, and restrict its "Deployment branches and tags" to the branches that verify it,
+#     such as `main` here. A `production` environment is restricted to `main` the same way. See
+#     remediate.yml beside this file for the steps.
+#
+# Fill in the three values marked in each half: the origin of the environment being verified, the
+# Phone Home origin, and the environment's name. Use the same values in both halves.
 #
 # The comparison waits for the environment, not for the push. Before it captures the after side,
 # the shared workflow polls the site until it reports that it is running the commit that started
@@ -92,12 +103,13 @@ jobs:
     needs: pair
     # A release tag, never a branch: the runner follows this file's commit, so this is the one thing
     # to pin. Use the same tag here and in `verify`, and the same one the site's remediate.yml uses.
-    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.0.0
+    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.2.0
     with:
       mode: capture
       run_id: ${{ needs.pair.outputs.run_id }}
-      origin: https://staging.example.com
-      dashboard_origin: https://phone-home.example.com
+      origin: https://STAGING_ORIGIN_TO_FILL_IN
+      dashboard_origin: https://PHONE_HOME_ORIGIN_TO_FILL_IN
+      environment: staging
     secrets:
       basic_auth_user: ${{ secrets.STAGING_BASIC_AUTH_USER }}
       basic_auth_password: ${{ secrets.STAGING_BASIC_AUTH_PASSWORD }}
@@ -113,7 +125,7 @@ jobs:
 
   verify:
     needs: [pair, deploy]
-    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.0.0 # the same tag as `baseline`
+    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.2.0 # the same tag as `baseline`
     with:
       mode: compare
       # The lock file the comparison waits for the environment to report. Change it to
@@ -121,8 +133,9 @@ jobs:
       # subdirectory rather than at the repository root.
       lock_path: composer.lock
       run_id: ${{ needs.pair.outputs.run_id }}
-      origin: https://staging.example.com
-      dashboard_origin: https://phone-home.example.com
+      origin: https://STAGING_ORIGIN_TO_FILL_IN
+      dashboard_origin: https://PHONE_HOME_ORIGIN_TO_FILL_IN
+      environment: staging
     secrets:
       basic_auth_user: ${{ secrets.STAGING_BASIC_AUTH_USER }}
       basic_auth_password: ${{ secrets.STAGING_BASIC_AUTH_PASSWORD }}

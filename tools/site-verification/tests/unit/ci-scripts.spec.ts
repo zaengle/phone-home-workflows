@@ -430,6 +430,220 @@ test.describe('site-token.sh', () => {
             }
         });
     }
+
+    test('with --run-token and a token the repository holds, that token is printed with a warning that it will stop working', () => {
+        const result = spawnSync('bash', [join(ci, 'site-token.sh'), '--run-token'], { env: { PATH: process.env.PATH ?? '', PHV_TOKEN: 'secret-from-repo' }, encoding: 'utf8' });
+
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe('secret-from-repo');
+        expect(result.stderr).toMatch(/^::warning::/);
+        expect(result.stderr).toContain('no run token');
+        expect(result.stderr).toContain('will stop working once Phone Home requires run tokens');
+        // The warning names no token, so it cannot leak the one it is about.
+        expect(result.stderr).not.toContain('secret-from-repo');
+    });
+
+    test('with --json and a token the repository holds, the same warning is given, so a workflow surfaces it', () => {
+        const result = spawnSync('bash', [join(ci, 'site-token.sh'), '--json'], { env: { PATH: process.env.PATH ?? '', PHV_TOKEN: 'secret-from-repo' }, encoding: 'utf8' });
+
+        expect(result.status).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({ token: 'secret-from-repo' });
+        expect(result.stderr).toMatch(/^::warning::/);
+        expect(result.stderr).toContain('will stop working once Phone Home requires run tokens');
+    });
+
+    test('the default output, the site token alone, gives no warning', () => {
+        const result = run({ PHV_TOKEN: 'secret-from-repo' });
+
+        expect(result.stdout).toBe('secret-from-repo');
+        expect(result.stderr).toBe('');
+    });
+
+    test('an unknown option is refused rather than read as the default', () => {
+        const result = spawnSync('bash', [join(ci, 'site-token.sh'), '--run'], { env: { PATH: process.env.PATH ?? '', PHV_TOKEN: 'secret-from-repo' }, encoding: 'utf8' });
+
+        expect(result.status).toBe(1);
+        expect(result.stdout).toBe('');
+    });
+
+    /**
+     * The exchange against a Phone Home that answers with a run token, or, standing in for one that
+     * predates run tokens, without one. Each run counts the exchanges, so a test can tell that one
+     * call yields both tokens.
+     */
+    async function runTokenExchange(args: string[], answer: Record<string, unknown>) {
+        let exchanges = 0;
+        const server = createServer((request, response) => {
+            if (request.url?.startsWith('/idtoken')) {
+                response.setHeader('Content-Type', 'application/json');
+                response.end(JSON.stringify({ value: 'signed-identity' }));
+                return;
+            }
+            if (request.url === '/api/site-tokens' && request.headers.authorization === 'Bearer signed-identity') {
+                exchanges++;
+                response.setHeader('Content-Type', 'application/json');
+                response.end(JSON.stringify(answer));
+                return;
+            }
+            response.writeHead(404).end();
+        });
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (address === null || typeof address === 'string') throw new Error('No server address');
+        const origin = `http://127.0.0.1:${address.port}`;
+        try {
+            const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+                execFile('bash', [join(ci, 'site-token.sh'), ...args], {
+                    env: {
+                        PATH: process.env.PATH ?? '',
+                        PHV_DASHBOARD_ORIGIN: origin,
+                        PHV_ORIGIN: 'https://staging.example',
+                        ACTIONS_ID_TOKEN_REQUEST_URL: `${origin}/idtoken?api-version=2`,
+                        ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+                    },
+                    encoding: 'utf8',
+                }, (error, stdout, stderr) => resolve({ status: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout, stderr }));
+            });
+
+            return { ...result, exchanges };
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        }
+    }
+
+    const ANSWER = {
+        token: 'token-from-phone-home',
+        run_token: 'run-token-from-phone-home',
+        run_token_expires_at: '2026-12-01T12:00:00Z',
+        site: { id: 3, name: 'Staging', url: 'https://staging.example' },
+        cloudflare_access: null,
+    };
+
+    test('with --run-token, the exchange prints the run token alone', async () => {
+        const result = await runTokenExchange(['--run-token'], ANSWER);
+
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe('run-token-from-phone-home');
+        expect(result.stderr).toBe('');
+        expect(result.exchanges).toBe(1);
+    });
+
+    test('with --run-token, an answer that carries no run token fails and says so', async () => {
+        const result = await runTokenExchange(['--run-token'], { token: 'token-from-phone-home' });
+
+        expect(result.status).not.toBe(0);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toContain('without a run token');
+    });
+
+    test('with --json, one exchange passes both tokens and the run token\'s expiry through', async () => {
+        const result = await runTokenExchange(['--json'], ANSWER);
+
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject({
+            token: 'token-from-phone-home',
+            run_token: 'run-token-from-phone-home',
+            run_token_expires_at: '2026-12-01T12:00:00Z',
+        });
+        expect(result.stderr).toBe('');
+        expect(result.exchanges).toBe(1);
+    });
+
+    test('with --json, an answer with no run token still passes the site token through, with a warning', async () => {
+        const result = await runTokenExchange(['--json'], { token: 'token-from-phone-home' });
+
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({ token: 'token-from-phone-home' });
+        expect(result.stderr).toMatch(/^::warning::/);
+    });
+
+    test('the default output is still the site token alone when the answer also carries a run token', async () => {
+        const result = await runTokenExchange([], ANSWER);
+
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe('token-from-phone-home');
+    });
+
+    test('an answer with no site token fails whatever was asked for', async () => {
+        for (const args of [[], ['--json'], ['--run-token']]) {
+            const result = await runTokenExchange(args, { run_token: 'run-token-from-phone-home' });
+
+            expect(result.status, args.join(' ')).not.toBe(0);
+            expect(result.stdout).toBe('');
+        }
+    });
+
+    /**
+     * What the exchange asks GitHub for and sends Phone Home. The identity token's audience names
+     * the Phone Home instance, so a token minted for one instance is not accepted by another, and
+     * it is a URL, so it has to be encoded to survive as a query parameter.
+     */
+    async function exchange(env: Record<string, string>) {
+        const seen: { audience: string | null; query: string; body: string } = { audience: null, query: '', body: '' };
+        const server = createServer((request, response) => {
+            if (request.url?.startsWith('/idtoken')) {
+                seen.query = request.url.slice(request.url.indexOf('?') + 1);
+                seen.audience = new URL(request.url, 'http://stand-in').searchParams.get('audience');
+                response.setHeader('Content-Type', 'application/json');
+                response.end(JSON.stringify({ value: 'signed-identity' }));
+                return;
+            }
+            if (request.url === '/api/site-tokens' && request.method === 'POST') {
+                let body = '';
+                request.on('data', (chunk) => body += chunk).on('end', () => {
+                    seen.body = body;
+                    response.setHeader('Content-Type', 'application/json');
+                    response.end(JSON.stringify({ token: 'token-from-phone-home' }));
+                });
+                return;
+            }
+            response.writeHead(404).end();
+        });
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (address === null || typeof address === 'string') throw new Error('No server address');
+        const origin = `http://127.0.0.1:${address.port}`;
+        try {
+            const result = await promisify(execFile)('bash', [join(ci, 'site-token.sh')], {
+                env: {
+                    PATH: process.env.PATH ?? '',
+                    ACTIONS_ID_TOKEN_REQUEST_URL: `${origin}/idtoken?api-version=2`,
+                    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+                    ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.replace('{origin}', origin)])),
+                },
+                encoding: 'utf8',
+            });
+
+            return { ...seen, origin, stdout: result.stdout };
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        }
+    }
+
+    test('the identity token is requested for the dashboard origin, without its trailing slash, by default', async () => {
+        const result = await exchange({ PHV_DASHBOARD_ORIGIN: '{origin}//', PHV_ORIGIN: 'https://staging.example' });
+
+        expect(result.stdout).toBe('token-from-phone-home');
+        expect(result.audience).toBe(result.origin);
+        // Encoded in the request, not sent as a raw URL inside the query string.
+        expect(result.query).toContain(`audience=${encodeURIComponent(result.origin)}`);
+        expect(result.query).not.toContain('audience=http://');
+    });
+
+    test('an explicit audience overrides the default and is encoded too', async () => {
+        const result = await exchange({ PHV_DASHBOARD_ORIGIN: '{origin}', PHV_OIDC_AUDIENCE: 'https://phone-home.example/a b&c' });
+
+        expect(result.audience).toBe('https://phone-home.example/a b&c');
+        expect(result.query).toContain(`audience=${encodeURIComponent('https://phone-home.example/a b&c')}`);
+    });
+
+    test('the exchange body still names the origin being rendered', async () => {
+        const named = await exchange({ PHV_DASHBOARD_ORIGIN: '{origin}', PHV_ORIGIN: 'https://staging.example' });
+        expect(JSON.parse(named.body)).toEqual({ origin: 'https://staging.example' });
+
+        const unnamed = await exchange({ PHV_DASHBOARD_ORIGIN: '{origin}' });
+        expect(JSON.parse(unnamed.body)).toEqual({ origin: null });
+    });
 });
 
 /**

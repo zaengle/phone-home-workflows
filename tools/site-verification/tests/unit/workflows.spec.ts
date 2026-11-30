@@ -23,6 +23,31 @@ function job(name: string): string {
     return next === -1 ? rest : rest.slice(0, next + 1);
 }
 
+/** The text of site-verification.yml's one job. */
+function verificationJob(): string {
+    return verification.slice(verification.indexOf('\njobs:\n  verify:\n'));
+}
+
+/** A job's own `permissions:` block as a map, or null when it declares none. */
+function permissions(text: string): Record<string, string> | null {
+    const block = text.match(/\n {4}permissions:(?: (\{\}))?\n((?: {6}[a-z-]+: [a-z]+\n)*)/);
+    if (!block) return null;
+
+    return Object.fromEntries([...block[2].matchAll(/ {6}([a-z-]+): ([a-z]+)\n/g)].map((match) => [match[1], match[2]]));
+}
+
+/** A job's text without its comment lines, so a comment that names a command is not mistaken for it. */
+function code(text: string): string {
+    return text.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+}
+
+/** Every top-level job name in a workflow. */
+function jobNames(workflow: string): string[] {
+    const jobs = workflow.slice(workflow.indexOf('\njobs:\n'));
+
+    return [...jobs.matchAll(/\n {2}([a-z_]+):\n/g)].map((match) => match[1]);
+}
+
 /** The `verify` job's `if:` line. */
 const verifyCondition = job('verify').match(/\n {4}if: (.*)\n/)?.[1] ?? '';
 
@@ -62,7 +87,7 @@ test('the pull request is opened whatever the verification concluded, as long as
     const condition = job('pull_request').match(/\n {4}if: (.*)\n/)?.[1] ?? '';
 
     expect(condition).toContain('always()');
-    expect(condition).toContain("needs.prepare.result == 'success'");
+    expect(condition).toContain("needs.push.result == 'success'");
     expect(remediate).not.toContain('continue-on-error');
 });
 
@@ -111,8 +136,10 @@ test('the wrapper publishes the outcome for callers rather than leaving them a j
 });
 
 test('a run can prove its identity in place of a secret', () => {
-    expect(remediate).toContain('id-token: write');
-    expect(verification).toContain('id-token: write');
+    for (const name of ['baseline', 'verify', 'pull_request']) {
+        expect(permissions(job(name))).toMatchObject({ 'id-token': 'write' });
+    }
+    expect(permissions(verificationJob())).toMatchObject({ 'id-token': 'write' });
     expect(verification).toMatch(/phonehome_token:\n(?:.*\n)*? {8}required: false/);
 });
 
@@ -129,8 +156,8 @@ test('a dispatch with no environment skips the pair and still opens the pull req
 });
 
 test('a pushed branch gets its pull request even when Phone Home cannot be reached', () => {
-    expect(job('pull_request')).toContain('site-token.sh || true');
-    expect(job('pull_request')).toContain("if: steps.pr.outputs.url != '' && env.PHONEHOME_TOKEN != ''");
+    expect(job('pull_request')).toContain('site-token.sh --json || true');
+    expect(job('pull_request')).toContain("if: steps.pr.outputs.url != '' && env.PHV_DASHBOARD_TOKEN != ''");
 });
 
 test('the nested verification workflow is taken from the remediation workflow commit', () => {
@@ -208,23 +235,23 @@ test('the example callers pin the shared workflows to one release tag, never a b
     const refs = examples.flatMap((text) => [...text.matchAll(/uses: zaengle\/phone-home-workflows\/\.github\/workflows\/[a-z-]+\.yml@(\S+)/g)].map((match) => match[1]));
 
     expect(refs).toHaveLength(3);
-    expect(new Set(refs)).toEqual(new Set(['1.0.0']));
+    expect(new Set(refs)).toEqual(new Set(['1.2.0']));
 });
 
 test('every step that touches composer.json or composer.lock runs inside working_directory', () => {
     // A site that keeps its Craft application in `src/` has no Composer files at the repository
     // root, so any step left at the root would fail there or write a lock file nobody deploys.
-    const steps = job('prepare').split(/\n {6}- /).slice(1);
-    const touching = steps.filter((step) => /composer|resolve-change\.sh/.test(step) && !step.startsWith('uses: shivammathur'));
+    const steps = [...job('prepare').split(/\n {6}- /).slice(1), ...job('push').split(/\n {6}- /).slice(1)];
+    const touching = steps.filter((step) => /composer|resolve-change\.sh/.test(step) && !step.startsWith('uses: shivammathur') && !/^(?:name: .*\n\s+)?uses: /.test(step));
 
-    expect(touching.map((step) => step.match(/^name: (.*)/)?.[1])).toEqual(['Resolve the change', 'Push the branch']);
+    expect(touching.map((step) => step.match(/^name: (.*)/)?.[1])).toEqual(['Resolve the change', 'Stage the changed files', 'Apply the changed files', 'Push the branch']);
 
     for (const step of touching) {
         expect(step).toContain('working-directory: ${{ inputs.working_directory }}');
     }
 
     expect(job('prepare')).toContain('bash "$GITHUB_WORKSPACE/.phonehome-runner/tools/site-verification/ci/resolve-change.sh"');
-    expect(job('prepare')).toContain('git add composer.lock composer.json');
+    expect(job('push')).toContain('git add composer.lock composer.json');
     expect(remediate).toMatch(/\n {6}working_directory:\n(?: {8}.*\n)*? {8}default: '\.'\n/);
     // The comparison waits for the lock file in the same directory.
     expect(job('verify')).toContain('lock_path: ${{ needs.check.outputs.lock_path }}');
@@ -327,7 +354,7 @@ test('the remediation title and commit message keep the format sites rely on', (
     // Sites recognise a remediation merge from these strings and read the patch, package and version
     // from them. A change here must be deliberate and called out as breaking, not discovered by a site.
     expect(job('pull_request')).toContain("TITLE: 'Security: ${{ inputs.package }} to ${{ inputs.version }}'");
-    expect(job('prepare')).toContain('git commit -m "Security: $PACKAGE to $VERSION (Phone Home patch $PATCH_ID)"');
+    expect(job('push')).toContain('git commit -m "Security: $PACKAGE to $VERSION (Phone Home patch $PATCH_ID)"');
     expect(readFileSync(new URL('../../README.md', import.meta.url).pathname, 'utf8')).toContain('`security/patch-<patch>-site-<site>`');
 });
 
@@ -349,7 +376,300 @@ test('the Access pair Phone Home hands a run with the site token is masked befor
     expect(step).toContain('site-token.sh --json');
     expect(step).toContain('console.log("::add-mask::" + value)');
     expect(step).toContain('publish("PHV_TOKEN", answer.token)');
+    expect(step).toContain('publish("PHV_RUN_TOKEN", answer.run_token)');
     expect(step).toContain('publish("PHV_CF_ACCESS_CLIENT_ID", access.client_id)');
     expect(step).toContain('publish("PHV_CF_ACCESS_CLIENT_SECRET", access.client_secret)');
     expect(step).toContain('if (access.client_id && access.client_secret)');
+});
+
+test('neither reusable workflow grants anything at the top, so every job states what it holds', () => {
+    for (const workflow of [remediate, verification]) {
+        expect(workflow).toMatch(/\npermissions: \{\}\n/);
+        for (const name of jobNames(workflow)) {
+            const text = workflow === remediate ? job(name) : verificationJob();
+            expect(permissions(text), `${name} declares no permissions`).not.toBeNull();
+        }
+    }
+});
+
+test('no job that runs Composer holds a write permission or keeps a token in its checkout', () => {
+    // `composer update` runs whatever code the site's Composer plugins carry, so the job that runs it
+    // must not be able to push, and must not leave a token on disk for that code to find.
+    const runsComposer = jobNames(remediate).filter((name) => /resolve-change\.sh|composer (?:update|install)|setup-php/.test(code(job(name))));
+
+    expect(runsComposer).toEqual(['prepare']);
+
+    for (const name of runsComposer) {
+        const text = job(name);
+        expect(Object.values(permissions(text) ?? {})).not.toContain('write');
+        expect(text).not.toContain('git push');
+
+        const checkouts = text.split(/\n {6}- /).filter((step) => /uses: actions\/checkout@/.test(step));
+        expect(checkouts.length).toBeGreaterThan(0);
+        for (const step of checkouts) {
+            expect(step).toContain('persist-credentials: false');
+        }
+    }
+});
+
+test('only the jobs that run none of the site\'s code can write to the repository', () => {
+    const writers = jobNames(remediate).filter((name) => permissions(job(name))?.contents === 'write');
+
+    expect(writers).toEqual(['check', 'push']);
+
+    for (const name of writers) {
+        expect(code(job(name))).not.toMatch(/resolve-change\.sh|composer (?:update|install)|setup-php|npm (?:ci|install)/);
+    }
+
+    expect(permissions(job('push'))).toEqual({ contents: 'write' });
+    expect(permissions(job('deploy'))).toEqual({ contents: 'read', actions: 'write' });
+    expect(permissions(job('pull_request'))).toEqual({ contents: 'read', 'pull-requests': 'write', 'id-token': 'write' });
+    expect(permissions(job('check'))).toEqual({ contents: 'write', 'pull-requests': 'read' });
+    expect(permissions(verificationJob())).toEqual({ contents: 'read', 'id-token': 'write' });
+});
+
+test('the files Composer changed reach the push job as an artifact, and only that job pushes', () => {
+    const upload = job('prepare').match(/uses: actions\/upload-artifact@[0-9a-f]{40}.*\n\s+with:\n\s+name: (\S+)/)?.[1];
+    const download = job('push').match(/uses: actions\/download-artifact@[0-9a-f]{40}.*\n\s+with:\n\s+name: (\S+)/)?.[1];
+
+    expect(upload).toBe('phonehome-change');
+    expect(download).toBe(upload);
+    expect(job('push')).toContain('needs: [check, prepare]');
+    expect(jobNames(remediate).filter((name) => job(name).includes('git push --set-upstream'))).toEqual(['push']);
+    // Whatever comes after the push waits for it, not for `prepare` alone.
+    expect(job('deploy')).toContain("needs.push.result == 'success'");
+    expect(job('deploy')).toMatch(/needs: \[[^\]]*\bpush\b[^\]]*\]/);
+    expect(job('pull_request')).toMatch(/needs: \[[^\]]*\bpush\b[^\]]*\]/);
+});
+
+test('the push job accepts only the files a remediation commits', () => {
+    const script = job('push').match(/- name: Apply the changed files\n(?:.*\n)*? {8}run: \|\n((?: {10}.*\n)+)/)?.[1].replace(/^ {10}/gm, '') ?? '';
+
+    expect(script).not.toBe('');
+
+    const apply = (files: string[]) => {
+        const temp = mkdtempSync(join(tmpdir(), 'phv-apply-'));
+        const stage = join(temp, 'phonehome-change');
+        const site = join(temp, 'site');
+        const outputs = join(temp, 'outputs');
+        for (const file of files) {
+            const target = join(stage, file);
+            spawnSync('mkdir', ['-p', join(target, '..')]);
+            writeFileSync(target, `new ${file}`);
+        }
+        spawnSync('mkdir', ['-p', site]);
+        writeFileSync(outputs, '');
+        const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], { cwd: site, env: { PATH: process.env.PATH ?? '', RUNNER_TEMP: temp, GITHUB_OUTPUT: outputs }, encoding: 'utf8' });
+
+        return { status: run.status, stdout: run.stdout, outputs: readFileSync(outputs, 'utf8'), site };
+    };
+
+    const good = apply(['composer.json', 'composer.lock', 'config/project/project.yaml']);
+    expect(good.status, good.stdout).toBe(0);
+    expect(good.outputs).toBe('project_config_files=config/project/project.yaml\n');
+    expect(readFileSync(join(good.site, 'composer.lock'), 'utf8')).toBe('new composer.lock');
+    expect(readFileSync(join(good.site, 'config/project/project.yaml'), 'utf8')).toBe('new config/project/project.yaml');
+
+    for (const extra of ['.github/workflows/deploy.yml', 'config/general.php', 'config/project/../../web/index.php', 'config/project/../../x.yaml', 'vendor/autoload.php']) {
+        const bad = apply(['composer.json', 'composer.lock', extra]);
+        expect(bad.status, extra).toBe(1);
+        expect(bad.stdout).toContain('::error::');
+    }
+
+    expect(apply(['composer.lock']).status).toBe(1);
+});
+
+test('a dispatch is refused unless the branch names its own patch and site', () => {
+    const script = job('check').match(/- name: Check the dispatch names its own branch and an environment\n(?:.*\n)*? {8}run: \|\n((?: {10}.*\n)+)/)?.[1].replace(/^ {10}/gm, '') ?? '';
+
+    expect(script).not.toBe('');
+    // The first thing the first job does.
+    expect(job('check').indexOf('Check the dispatch names its own branch')).toBeLessThan(job('check').indexOf('uses: actions/checkout'));
+
+    const check = (env: Record<string, string>) => spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH ?? '', ENVIRONMENT: 'staging', SITE_ID: '', ...env }, encoding: 'utf8' });
+
+    for (const ok of [
+        { BRANCH: 'security/patch-12-site-34', PATCH_ID: '12', SITE_ID: '34' },
+        { BRANCH: 'security/patch-12-site-34', PATCH_ID: '12', SITE_ID: '' },
+    ]) {
+        expect(check(ok).status, JSON.stringify(ok)).toBe(0);
+    }
+
+    for (const bad of [
+        { BRANCH: 'main', PATCH_ID: '12' },
+        { BRANCH: 'security/patch-12-site-34-extra', PATCH_ID: '12' },
+        { BRANCH: 'x/security/patch-12-site-34', PATCH_ID: '12' },
+        { BRANCH: 'security/patch-12-site-', PATCH_ID: '12' },
+        { BRANCH: 'security/patch-1a-site-34', PATCH_ID: '1a' },
+        { BRANCH: 'security/patch-12-site-34\nmain', PATCH_ID: '12' },
+        { BRANCH: 'security/patch-13-site-34', PATCH_ID: '12', SITE_ID: '34' },
+        { BRANCH: 'security/patch-12-site-35', PATCH_ID: '12', SITE_ID: '34' },
+        { BRANCH: 'security/patch-12-site-34', PATCH_ID: '12', SITE_ID: '34', ENVIRONMENT: '' },
+    ]) {
+        const result = check(bad);
+        expect(result.status, JSON.stringify(bad)).toBe(1);
+        expect(result.stdout).toContain('::error::');
+    }
+});
+
+test('every job that obtains a site token runs in the caller\'s environment', () => {
+    for (const workflow of [remediate, verification]) {
+        const input = workflow.match(/\n {6}environment:\n((?: {8}.*\n)+)/)?.[1] ?? '';
+        expect(input).toContain('required: true');
+        expect(input).toContain('type: string');
+    }
+
+    const requesting = jobNames(remediate).filter((name) => job(name).includes('site-token.sh'));
+    expect(requesting).toEqual(['pull_request']);
+    for (const name of requesting) {
+        expect(job(name)).toContain('\n    environment: ${{ inputs.environment }}\n');
+    }
+
+    expect(verificationJob()).toContain('site-token.sh');
+    expect(verificationJob()).toContain('\n    environment: ${{ inputs.environment }}\n');
+
+    // The nested verification runs its job in the same environment, which the calling job cannot
+    // declare itself because it calls a reusable workflow.
+    for (const name of ['baseline', 'verify']) {
+        expect(job(name)).toContain('      environment: ${{ inputs.environment }}\n');
+    }
+});
+
+test('the exchange still names the origin, so Phone Home can fall back on it while sites move over', () => {
+    expect(verificationJob()).toContain('PHV_ORIGIN: ${{ inputs.origin }}');
+    expect(job('pull_request')).toContain('PHV_ORIGIN: ${{ inputs.verify_origin }}');
+});
+
+test('the example callers write their origins and environment in, and ignore the ones a dispatch sends', () => {
+    const read = (name: string) => readFileSync(new URL(`../../examples/${name}`, import.meta.url).pathname, 'utf8');
+    const remediateExample = read('remediate.yml');
+    const verifyExample = read('verify-on-deploy.yml');
+
+    // Still declared, because Phone Home sends them and GitHub refuses an undeclared input.
+    for (const name of ['verify_origin', 'dashboard_origin']) {
+        expect(remediateExample).toMatch(new RegExp(`\\n {6}${name}: \\{ required: false, type: string, default: '' \\}\\n`));
+        expect(remediateExample).not.toContain(`inputs.${name}`);
+    }
+
+    expect(remediateExample).toContain('      verify_origin: https://STAGING_ORIGIN_TO_FILL_IN\n');
+    expect(remediateExample).toContain('      dashboard_origin: https://PHONE_HOME_ORIGIN_TO_FILL_IN\n');
+    expect(remediateExample).toContain('      environment: staging\n');
+
+    expect(verifyExample.match(/\n {6}origin: https:\/\/STAGING_ORIGIN_TO_FILL_IN\n/g)).toHaveLength(2);
+    expect(verifyExample.match(/\n {6}dashboard_origin: https:\/\/PHONE_HOME_ORIGIN_TO_FILL_IN\n/g)).toHaveLength(2);
+    expect(verifyExample.match(/\n {6}environment: staging\n/g)).toHaveLength(2);
+
+    // With an origin, both callers share one concurrency group per environment. Without one, a
+    // remediation's group is its patch's, so dispatches for different patches cannot cancel each
+    // other's pending runs.
+    expect(remediateExample).toContain(
+        "group: ${{ 'https://STAGING_ORIGIN_TO_FILL_IN' != '' && format('verify-{0}', 'https://STAGING_ORIGIN_TO_FILL_IN') || format('remediate-{0}', inputs.patch_id) }}",
+    );
+    expect(verifyExample).toContain('group: verify-https://STAGING_ORIGIN_TO_FILL_IN');
+});
+
+/** The `run: |` script of the named step in a job's text, unindented. */
+function stepScript(text: string, name: string): string {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    return text.match(new RegExp(`- name: ${escaped}\\n(?:.*\\n)*? {8}run: \\|\\n((?: {10}.*\\n|\\n)+)`))?.[1].replace(/^ {10}/gm, '') ?? '';
+}
+
+/**
+ * A stand-in for ci/site-token.sh that counts its calls and answers what it is told, so a step's
+ * own script can be run outside a job.
+ */
+function fakeSiteToken(dir: string, answer: string | null): string {
+    const calls = join(dir, 'site-token-calls');
+    spawnSync('mkdir', ['-p', dir]);
+    writeFileSync(join(dir, 'site-token.sh'), answer === null
+        ? `echo "$*" >> '${calls}'\nexit 1\n`
+        : `echo "$*" >> '${calls}'\nprintf '%s' '${answer}'\n`);
+
+    return calls;
+}
+
+test('each job that obtains a token does a single exchange, because Phone Home accepts each identity token once', () => {
+    // A second exchange in one job would present the same GitHub identity token twice, and Phone
+    // Home refuses the second. One `--json` call yields the site token and the run token together.
+    const exchanges = (text: string) => code(text).match(/site-token\.sh/g)?.length ?? 0;
+
+    const requesting = jobNames(remediate).filter((name) => exchanges(job(name)) > 0);
+    expect(requesting).toEqual(['pull_request']);
+    for (const name of requesting) {
+        expect(exchanges(job(name)), name).toBe(1);
+        expect(code(job(name))).toContain('site-token.sh --json');
+    }
+    expect(exchanges(verificationJob())).toBe(1);
+    expect(code(verificationJob())).toContain('site-token.sh --json');
+});
+
+test('the verification job masks and publishes both tokens from its one exchange', () => {
+    const script = stepScript(verificationJob(), 'Obtain the site token');
+    expect(script).not.toBe('');
+
+    const obtain = (answer: string) => {
+        const temp = mkdtempSync(join(tmpdir(), 'phv-token-'));
+        const calls = fakeSiteToken(join(temp, 'ci'), answer);
+        const env = join(temp, 'env');
+        writeFileSync(env, '');
+        const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], { cwd: temp, env: { PATH: process.env.PATH ?? '', GITHUB_ENV: env }, encoding: 'utf8' });
+
+        return { status: run.status, stdout: run.stdout, stderr: run.stderr, env: readFileSync(env, 'utf8'), calls: readFileSync(calls, 'utf8') };
+    };
+
+    const both = obtain(JSON.stringify({ token: 'site-token', run_token: 'run-token', run_token_expires_at: '2026-12-01T12:00:00Z' }));
+    expect(both.status, both.stderr).toBe(0);
+    expect(both.calls).toBe('--json\n');
+    expect(both.stdout).toContain('::add-mask::site-token');
+    expect(both.stdout).toContain('::add-mask::run-token');
+    expect(both.env).toContain('PHV_TOKEN<<PHV_EOF\nsite-token\nPHV_EOF\n');
+    expect(both.env).toContain('PHV_RUN_TOKEN<<PHV_EOF\nrun-token\nPHV_EOF\n');
+
+    // A caller's own secret makes no exchange, so there is no run token to publish and the runner
+    // falls back to the site token.
+    const siteOnly = obtain(JSON.stringify({ token: 'site-token' }));
+    expect(siteOnly.status, siteOnly.stderr).toBe(0);
+    expect(siteOnly.env).toContain('PHV_TOKEN<<PHV_EOF\nsite-token\nPHV_EOF\n');
+    expect(siteOnly.env).not.toContain('PHV_RUN_TOKEN');
+});
+
+test('the pull request job sends Phone Home the run token, or the site token only when there is none', () => {
+    const pullRequest = job('pull_request');
+    const script = stepScript(pullRequest, 'Obtain the run token');
+    expect(script).not.toBe('');
+
+    // Every request this job makes goes to Phone Home, and each one carries the one token chosen here.
+    const sends = [...code(pullRequest).matchAll(/X-Auth-Token: \$\{([A-Z_]+)\}/g)].map((match) => match[1]);
+    expect(sends).toHaveLength(2);
+    expect(new Set(sends)).toEqual(new Set(['PHV_DASHBOARD_TOKEN']));
+    expect(code(pullRequest)).not.toContain('PHONEHOME_TOKEN');
+
+    const obtain = (answer: string | null) => {
+        const temp = mkdtempSync(join(tmpdir(), 'phv-token-'));
+        const calls = fakeSiteToken(join(temp, 'runner/tools/site-verification/ci'), answer);
+        const env = join(temp, 'env');
+        writeFileSync(env, '');
+        const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], { cwd: temp, env: { PATH: process.env.PATH ?? '', GITHUB_ENV: env }, encoding: 'utf8' });
+
+        return { status: run.status, stdout: run.stdout, env: readFileSync(env, 'utf8'), calls: readFileSync(calls, 'utf8') };
+    };
+
+    const both = obtain(JSON.stringify({ token: 'site-token', run_token: 'run-token' }));
+    expect(both.status).toBe(0);
+    expect(both.calls).toBe('--json\n');
+    expect(both.stdout).toContain('::add-mask::site-token');
+    expect(both.stdout).toContain('::add-mask::run-token');
+    expect(both.env).toBe('PHV_DASHBOARD_TOKEN=run-token\n');
+
+    const siteOnly = obtain(JSON.stringify({ token: 'site-token' }));
+    expect(siteOnly.status).toBe(0);
+    expect(siteOnly.stdout).toContain('::add-mask::site-token');
+    expect(siteOnly.env).toBe('PHV_DASHBOARD_TOKEN=site-token\n');
+
+    // No token at all still lets the pull request open, and says why the body is thinner.
+    const none = obtain(null);
+    expect(none.status).toBe(0);
+    expect(none.stdout).toContain('::warning::No token could be obtained');
+    expect(none.env).toBe('PHV_DASHBOARD_TOKEN=\n');
 });
