@@ -34,13 +34,16 @@
 #   VERIFICATION           The compare's outcome as the runner reported it.
 #   VERIFICATION_SUMMARY   One line on what the compare found.
 #   ENVIRONMENT            One line on what the site reports moved since the baseline.
+#   HEAD_SHA               The commit this run prepared or adopted, and verified when it verified
+#                          anything. Named in the body so a later commit on the branch cannot pass
+#                          for what Phone Home prepared.
 
 set -euo pipefail
 
 : "${PATCH_ID:=?}" "${DASHBOARD_ORIGIN:=}" "${ORIGIN:=}" "${MOVED:=}" "${COUNT:=0}" "${CONTEXT:=}" "${SCOPE:=}" "${SCOPE_REASON:=}"
 : "${BASELINE:=}" "${BASELINE_SUMMARY:=}" "${DEPLOYED:=}" "${DEPLOY_JOB:=}" "${DEPLOY_RUN_URL:=}"
 : "${VERIFY_JOB:=}" "${VERIFICATION:=}" "${VERIFICATION_SUMMARY:=}" "${ENVIRONMENT:=}"
-: "${DEPLOY_CONFIRMED_BY:=}" "${DEPLOY_CONFIRMATION:=}" "${SCHEMA_CHANGES:=}" "${APPLY_LOCALLY:=}" "${SCHEMA_UNKNOWN:=}" "${SCHEMA_ERROR:=}"
+: "${HEAD_SHA:=}" "${DEPLOY_CONFIRMED_BY:=}" "${DEPLOY_CONFIRMATION:=}" "${SCHEMA_CHANGES:=}" "${APPLY_LOCALLY:=}" "${SCHEMA_UNKNOWN:=}" "${SCHEMA_ERROR:=}"
 
 # The patch is named as a link to its page in Phone Home, never as `#<number>`. GitHub turns a bare
 # `#90` into a link to issue or pull request 90 of whichever repository the body lands in, which
@@ -143,6 +146,14 @@ fi
 
 echo "Prepared by Phone Home for ${patch_ref}."
 echo
+if [ -n "$HEAD_SHA" ]; then
+    if [ -n "$ORIGIN" ]; then
+        echo "This pull request was prepared and verified at commit \`${HEAD_SHA}\`. Any later commit on this branch was neither."
+    else
+        echo "This pull request was prepared at commit \`${HEAD_SHA}\`. Any later commit on this branch was not."
+    fi
+    echo
+fi
 echo "$why"
 echo
 if [ -n "$scale" ]; then

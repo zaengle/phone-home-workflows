@@ -243,6 +243,22 @@ decide that a push is a remediation, and pass the package and version to the com
 off for every such site, so a change to them is a breaking change and is called out in the
 changelog. Their formats are pinned by tests.
 
+## Resuming a remediation branch
+
+A run that finds its remediation branch already there resumes it only when the branch is exactly
+what the `push` job would have pushed: one commit ahead of the branch the run was dispatched on,
+with a single parent on that branch, changing only `composer.json`, `composer.lock` and YAML under
+`config/project` in the working directory, with the commit message above for this dispatch's
+package, version and patch. `ci/check-branch.sh` decides this in the `check` job, which runs none of
+the site's code. A branch that fails is deleted and the change prepared afresh. When a re-run would
+update an open pull request whose branch fails, the run stops for a person to review it instead.
+
+The commit the run prepared or adopted is named in the pull request body, and it is what the
+comparison waits for the environment to report. The site's deploy is started on the branch, because
+`workflow_dispatch` and branch-based deploy hooks cannot deploy a commit, so `ci/check-head.sh`
+checks that the branch still points at that commit before the deploy starts and again before the
+pull request is opened or updated, and stops the run if it has moved.
+
 ## Project config and schema versions
 
 A remediation keeps project config in step with the schema versions it installs: it rewrites

@@ -47,7 +47,7 @@ require('fs').appendFileSync(process.env.CALLS, JSON.stringify(process.argv.slic
     const version = `5.8.15 $(touch "${marker}")`;
     const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
         cwd: dir,
-        env: { PATH: `${dir}:${process.env.PATH ?? ''}`, CALLS: calls, BRANCH: 'security/patch-1', PACKAGE: 'craftcms/cms', VERSION: version, PATCH_ID: '1' },
+        env: { PATH: `${dir}:${process.env.PATH ?? ''}`, CALLS: calls, GITHUB_OUTPUT: join(dir, 'outputs'), BRANCH: 'security/patch-1', PACKAGE: 'craftcms/cms', VERSION: version, PATCH_ID: '1' },
         encoding: 'utf8',
     });
 
@@ -1039,5 +1039,50 @@ test.describe('resolve-change.sh', () => {
         expect(result.stdout).toContain('set working_directory to it in the calling workflow');
         expect(result.calls).toEqual([]);
         expect(existsSync(join(site.root, 'composer.lock'))).toBe(false);
+    });
+});
+
+test.describe('the commit a run prepared', () => {
+    const SHA = 'a'.repeat(40);
+
+    test('is named in the pull request body, with what verification covered', () => {
+        const run = (env: Record<string, string>) => spawnSync('bash', [join(ci, 'pr-body.sh')], { env: { PATH: process.env.PATH ?? '', PATCH_ID: '7', ...env }, encoding: 'utf8' });
+
+        expect(run({ HEAD_SHA: SHA, ORIGIN: 'https://staging.example' }).stdout).toContain(`This pull request was prepared and verified at commit \`${SHA}\`. Any later commit on this branch was neither.`);
+        expect(run({ HEAD_SHA: SHA }).stdout).toContain(`This pull request was prepared at commit \`${SHA}\`. Any later commit on this branch was not.`);
+        expect(run({}).stdout).not.toContain('at commit');
+    });
+
+    /** check-head.sh against a stand-in `gh` that reports the branch at `actual`. */
+    function checkHead(actual: string | null, expected: string) {
+        const dir = mkdtempSync(join(tmpdir(), 'phv-head-'));
+        const calls = join(dir, 'calls');
+        writeFileSync(join(dir, 'gh'), `#!/usr/bin/env bash
+echo "$*" >> '${calls}'
+${actual === null ? 'exit 1' : `echo ${actual}`}
+`, { mode: 0o755 });
+        const run = spawnSync('bash', [join(ci, 'check-head.sh')], {
+            env: { PATH: `${dir}:${process.env.PATH ?? ''}`, BRANCH: 'security/patch-7-site-3', EXPECTED_SHA: expected, GITHUB_REPOSITORY: 'z/site' },
+            encoding: 'utf8',
+        });
+
+        return { status: run.status, stdout: run.stdout, calls: existsSync(calls) ? readFileSync(calls, 'utf8') : '' };
+    }
+
+    test('lets the run go on while the branch is still there', () => {
+        const result = checkHead(SHA, SHA);
+
+        expect(result.status).toBe(0);
+        expect(result.calls).toBe('api repos/z/site/git/ref/heads/security/patch-7-site-3 --jq .object.sha\n');
+    });
+
+    test('stops the run when the branch has moved off it, has gone, or the commit is unknown', () => {
+        for (const [actual, expected] of [['b'.repeat(40), SHA], [null, SHA], [SHA, ''], [SHA, 'main']] as const) {
+            const result = checkHead(actual, expected);
+
+            expect(result.status, `${actual} ${expected}`).toBe(1);
+            expect(result.stdout).toContain('::error::');
+        }
+        expect(checkHead('b'.repeat(40), SHA).stdout).toContain('changed outside Phone Home');
     });
 });
