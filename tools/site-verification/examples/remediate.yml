@@ -65,10 +65,17 @@ permissions:
   id-token: write
 
 concurrency:
-  # One verification pair at a time per environment. The group is named the same way in
-  # verify-on-deploy.yml, so a remediation and a deploy of main cannot capture, deploy and compare
-  # over each other on the same environment.
-  group: verify-https://STAGING_ORIGIN_TO_FILL_IN
+  # Write the same origin as `verify_origin` below into both places on this line.
+  #
+  # With an origin, the group is that environment's, named the same way in verify-on-deploy.yml, so
+  # a remediation and a deploy of main cannot capture, deploy and compare over each other on it.
+  #
+  # A site that sets `verify_origin: ''` writes '' in both places, and the group is then one per
+  # patch. Such a run touches no shared environment, so runs for different patches may run side by
+  # side, and a repeat dispatch for the same patch waits for the first. One group for every
+  # remediation would lose runs, because GitHub keeps only one pending run per group and cancels the
+  # older one when a third arrives.
+  group: ${{ 'https://STAGING_ORIGIN_TO_FILL_IN' != '' && format('verify-{0}', 'https://STAGING_ORIGIN_TO_FILL_IN') || format('remediate-{0}', inputs.patch_id) }}
   cancel-in-progress: false
 
 jobs:

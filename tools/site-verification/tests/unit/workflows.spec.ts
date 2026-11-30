@@ -559,8 +559,12 @@ test('the example callers write their origins and environment in, and ignore the
     expect(verifyExample.match(/\n {6}dashboard_origin: https:\/\/PHONE_HOME_ORIGIN_TO_FILL_IN\n/g)).toHaveLength(2);
     expect(verifyExample.match(/\n {6}environment: staging\n/g)).toHaveLength(2);
 
-    // Both callers share one concurrency group per environment.
-    expect(remediateExample).toContain('group: verify-https://STAGING_ORIGIN_TO_FILL_IN');
+    // With an origin, both callers share one concurrency group per environment. Without one, a
+    // remediation's group is its patch's, so dispatches for different patches cannot cancel each
+    // other's pending runs.
+    expect(remediateExample).toContain(
+        "group: ${{ 'https://STAGING_ORIGIN_TO_FILL_IN' != '' && format('verify-{0}', 'https://STAGING_ORIGIN_TO_FILL_IN') || format('remediate-{0}', inputs.patch_id) }}",
+    );
     expect(verifyExample).toContain('group: verify-https://STAGING_ORIGIN_TO_FILL_IN');
 });
 
