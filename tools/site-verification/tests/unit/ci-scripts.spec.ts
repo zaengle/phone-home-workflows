@@ -430,6 +430,78 @@ test.describe('site-token.sh', () => {
             }
         });
     }
+
+    /**
+     * What the exchange asks GitHub for and sends Phone Home. The identity token's audience names
+     * the Phone Home instance, so a token minted for one instance is not accepted by another, and
+     * it is a URL, so it has to be encoded to survive as a query parameter.
+     */
+    async function exchange(env: Record<string, string>) {
+        const seen: { audience: string | null; query: string; body: string } = { audience: null, query: '', body: '' };
+        const server = createServer((request, response) => {
+            if (request.url?.startsWith('/idtoken')) {
+                seen.query = request.url.slice(request.url.indexOf('?') + 1);
+                seen.audience = new URL(request.url, 'http://stand-in').searchParams.get('audience');
+                response.setHeader('Content-Type', 'application/json');
+                response.end(JSON.stringify({ value: 'signed-identity' }));
+                return;
+            }
+            if (request.url === '/api/site-tokens' && request.method === 'POST') {
+                let body = '';
+                request.on('data', (chunk) => body += chunk).on('end', () => {
+                    seen.body = body;
+                    response.setHeader('Content-Type', 'application/json');
+                    response.end(JSON.stringify({ token: 'token-from-phone-home' }));
+                });
+                return;
+            }
+            response.writeHead(404).end();
+        });
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (address === null || typeof address === 'string') throw new Error('No server address');
+        const origin = `http://127.0.0.1:${address.port}`;
+        try {
+            const result = await promisify(execFile)('bash', [join(ci, 'site-token.sh')], {
+                env: {
+                    PATH: process.env.PATH ?? '',
+                    ACTIONS_ID_TOKEN_REQUEST_URL: `${origin}/idtoken?api-version=2`,
+                    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+                    ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.replace('{origin}', origin)])),
+                },
+                encoding: 'utf8',
+            });
+
+            return { ...seen, origin, stdout: result.stdout };
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        }
+    }
+
+    test('the identity token is requested for the dashboard origin, without its trailing slash, by default', async () => {
+        const result = await exchange({ PHV_DASHBOARD_ORIGIN: '{origin}//', PHV_ORIGIN: 'https://staging.example' });
+
+        expect(result.stdout).toBe('token-from-phone-home');
+        expect(result.audience).toBe(result.origin);
+        // Encoded in the request, not sent as a raw URL inside the query string.
+        expect(result.query).toContain(`audience=${encodeURIComponent(result.origin)}`);
+        expect(result.query).not.toContain('audience=http://');
+    });
+
+    test('an explicit audience overrides the default and is encoded too', async () => {
+        const result = await exchange({ PHV_DASHBOARD_ORIGIN: '{origin}', PHV_OIDC_AUDIENCE: 'https://phone-home.example/a b&c' });
+
+        expect(result.audience).toBe('https://phone-home.example/a b&c');
+        expect(result.query).toContain(`audience=${encodeURIComponent('https://phone-home.example/a b&c')}`);
+    });
+
+    test('the exchange body still names the origin being rendered', async () => {
+        const named = await exchange({ PHV_DASHBOARD_ORIGIN: '{origin}', PHV_ORIGIN: 'https://staging.example' });
+        expect(JSON.parse(named.body)).toEqual({ origin: 'https://staging.example' });
+
+        const unnamed = await exchange({ PHV_DASHBOARD_ORIGIN: '{origin}' });
+        expect(JSON.parse(unnamed.body)).toEqual({ origin: null });
+    });
 });
 
 /**

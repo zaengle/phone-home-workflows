@@ -103,13 +103,39 @@ it as a success. `.github/workflows/remediate.yml` is the worked example, runnin
 compare under one run id around a deploy and writing the outcome into a draft pull request.
 
 No Phone Home secret has to live in the site's repository. A job granted `id-token: write` holds
-an OIDC token GitHub signed for it, naming the repository and run; `ci/site-token.sh` presents
-that to Phone Home, which checks the signature against GitHub's published keys and hands back the
-token of the site linked to that repository. Every grant is recorded there. A repository Phone
-Home has not linked passes a `phonehome_token` secret instead, and that always wins when set.
+an OIDC token GitHub signed for it, naming the repository, the run and the GitHub environment the
+job runs in; `ci/site-token.sh` presents that to Phone Home, which checks the signature against
+GitHub's published keys and hands back the token of the site linked to that environment. Every
+grant is recorded there. A repository Phone Home has not linked passes a `phonehome_token` secret
+instead, and that always wins when set.
+
+The identity token is requested for an audience equal to the dashboard origin, with any trailing
+slash removed, so a token minted for one Phone Home instance is not accepted by another.
+`PHV_OIDC_AUDIENCE` overrides it. The exchange body also names the site's `origin`, which Phone
+Home still reads while sites move to environment-scoped tokens.
+
+Both shared workflows take a required `environment` input, the name of the GitHub environment in
+the calling repository that may act for the site, such as `production` or `staging`. Every job
+that runs `ci/site-token.sh` declares it, so GitHub applies that environment's deployment branch
+rules before the job starts. In `remediate.yml` the capture, the comparison and the pull request
+job all run in the one environment the caller names, which is the environment behind
+`verify_origin`, and so all three obtain the same site's token. A site with nowhere to verify names
+the environment of the site being remediated instead. Create the environments, with their branch
+rules, before the first run; the example callers explain how.
+
+Each job in the shared workflows holds only the permissions it needs, and nothing is granted at
+the top level. In `remediate.yml` the `prepare` job, which runs Composer and so runs whatever code
+the site's Composer plugins carry, can only read the repository and keeps no token in its
+checkouts. It hands `composer.json`, `composer.lock` and any project config files it changed to the
+`push` job as an artifact. `push` runs no Composer, accepts only those files from the artifact, and
+is the only job that commits and pushes. A remediation branch must be named
+`security/patch-<patch_id>-site-<site_id>` for the dispatch's own patch and site, or the first job
+stops the run before anything is changed.
 
 A site that opts in to remediation copies `examples/remediate.yml`, the thin workflow Phone Home
-dispatches. A site that can deploy also copies `examples/deploy-staging.yml`, the deploy contract:
+dispatches. It writes its own `verify_origin`, `dashboard_origin` and `environment` into the call,
+and still declares `verify_origin` and `dashboard_origin` as dispatch inputs without using them,
+because Phone Home still sends them and GitHub refuses a dispatch with an undeclared input. A site that can deploy also copies `examples/deploy-staging.yml`, the deploy contract:
 the site's own deploy behind a `workflow_dispatch` trigger, which deploys the ref it was started on
 and fails when it knows the deploy failed. The remediation workflow starts it, waits on it, and
 does not compare when it failed. Its finishing is not the proof that the environment is running

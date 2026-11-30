@@ -13,10 +13,24 @@ The runner reads what to check from the site's [Phone Home plugin](https://githu
 A site calls the workflows from its own repository, pinned to a release tag:
 
 ```yaml
-uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.0.0
+uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.1.0
 ```
 
 Copy the callers in `tools/site-verification/examples/` to start. Always pin a release tag, never a branch or a commit.
+
+Each caller names the GitHub environment in its own repository that may act for the site, through the `environment` input. Every job that obtains a site token from Phone Home runs in that environment, so GitHub applies the environment's deployment branch rules before the job starts, and Phone Home hands the run only the token of the site that environment is linked to. Create the environments before the first run, because GitHub creates an environment a job names with no branch rules when it does not exist yet. The example callers explain how.
+
+The caller also writes its own `verify_origin` (or `origin`) and `dashboard_origin` into its `with:` block, rather than taking them from what a dispatch sends.
+
+## Upgrading from 1.0.0
+
+A site moving from `1.0.0` to `1.1.0` changes the following, and nothing else.
+
+1. In the repository's Settings, under Environments, the site creates a `production` environment whose deployment branches are limited to `main` (or the repository's default branch), and a `staging` environment limited to the branches that run against staging, which include the default branch. Neither environment should have required reviewers or a wait timer, because every run would then wait for approval.
+2. Each of those environments is linked to the matching site in Phone Home. That is done in Phone Home, not in the repository.
+3. In its `remediate.yml` caller, the site moves the `uses:` line to `@1.1.0`, adds `environment:` with the name of the environment behind `verify_origin` (usually `staging`, or the environment of the remediated site when `verify_origin` is empty), and replaces `${{ inputs.verify_origin }}` and `${{ inputs.dashboard_origin }}` in `with:` with the literal origins. It keeps `verify_origin` and `dashboard_origin` declared under `workflow_dispatch.inputs`, now as optional inputs with an empty default, because Phone Home still sends them.
+4. In its `verify-on-deploy.yml` caller, the site moves both `uses:` lines to `@1.1.0` and adds `environment:` to both halves, naming the environment linked to the site at `origin`.
+5. The callers keep granting the same permissions as before. The shared workflows narrow them per job, so the `remediate.yml` caller still needs `contents: write`, `pull-requests: write`, `actions: write` and `id-token: write`, and the `verify-on-deploy.yml` caller still needs `contents: read` and `id-token: write`.
 
 ## Development
 
