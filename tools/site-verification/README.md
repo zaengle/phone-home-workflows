@@ -70,6 +70,7 @@ told which baseline it is comparing against. Generating one would compare a run 
 |---|---|
 | `PHV_ORIGIN` | Origin the manifest's relative paths resolve against |
 | `PHV_TOKEN` | The site's plugin API token. In CI a job can obtain it from Phone Home instead; see below |
+| `PHV_RUN_TOKEN` | A short-lived token Phone Home issued for this run, sent to Phone Home in place of `PHV_TOKEN` and never to the site. Optional; without it Phone Home is sent `PHV_TOKEN` |
 | `PHV_RUN_ID` | Identifies the frozen bundle |
 | `PHV_API_ORIGIN` | Plugin API origin, when it differs from the site origin |
 | `PHV_INSECURE_TLS` | Accepts a self-signed certificate, for one request, for local work only |
@@ -108,6 +109,22 @@ job runs in; `ci/site-token.sh` presents that to Phone Home, which checks the si
 GitHub's published keys and hands back the token of the site linked to that environment. Every
 grant is recorded there. A repository Phone Home has not linked passes a `phonehome_token` secret
 instead, and that always wins when set.
+
+The exchange answers with two tokens. `token` is the long-lived site token, which the runner sends
+only to the site's plugin API. `run_token` is a short-lived token, with its expiry in
+`run_token_expires_at`, which the runner sends only to Phone Home: when it checks for, stores or
+reads a baseline, reports the result, and uploads screenshots, and when `remediate.yml` reads the
+assessment behind a patch and records the pull request. Phone Home accepts each identity token only
+once, so every job makes a single exchange with `ci/site-token.sh --json` and takes both tokens
+from its answer, masks both, and publishes the run token as `PHV_RUN_TOKEN` beside `PHV_TOKEN`. The
+runner chooses the token for each request to Phone Home in one place, `dashboardToken()` in
+`src/config.ts`, which returns the run token when there is one and the site token otherwise.
+`ci/site-token.sh --run-token` prints the run token alone, for a step that needs nothing else.
+
+A run given a `phonehome_token` secret makes no exchange and has no run token, so it sends Phone
+Home the site token, as every run did before 1.2.0. `ci/site-token.sh` warns when this happens,
+because those requests will stop working once Phone Home requires run tokens. The cure is to link
+the repository in Phone Home and remove the secret from the callers.
 
 The identity token is requested for an audience equal to the dashboard origin, with any trailing
 slash removed, so a token minted for one Phone Home instance is not accepted by another.

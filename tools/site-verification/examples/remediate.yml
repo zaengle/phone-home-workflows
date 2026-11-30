@@ -7,7 +7,8 @@
 # What this needs before it will run:
 #
 #   * Nothing secret from Phone Home. With `id-token: write` below, each job proves it is a run of
-#     this repository and Phone Home hands it the linked site's token.
+#     this repository and Phone Home hands it the linked site's token, with a short-lived run token
+#     for the run's own requests to Phone Home.
 #   * Secret COMPOSER_AUTH — only if the site resolves commercial Craft plugins.
 #   * Secrets STAGING_BASIC_AUTH_USER / _PASSWORD — only if staging sits behind an auth prompt.
 #   * Secrets CF_ACCESS_CLIENT_ID / _SECRET — only if Cloudflare Access sits in front of staging
@@ -64,10 +65,17 @@ permissions:
   id-token: write
 
 concurrency:
-  # One verification pair at a time per environment. The group is named the same way in
-  # verify-on-deploy.yml, so a remediation and a deploy of main cannot capture, deploy and compare
-  # over each other on the same environment.
-  group: verify-https://STAGING_ORIGIN_TO_FILL_IN
+  # Write the same origin as `verify_origin` below into both places on this line.
+  #
+  # With an origin, the group is that environment's, named the same way in verify-on-deploy.yml, so
+  # a remediation and a deploy of main cannot capture, deploy and compare over each other on it.
+  #
+  # A site that sets `verify_origin: ''` writes '' in both places, and the group is then one per
+  # patch. Such a run touches no shared environment, so runs for different patches may run side by
+  # side, and a repeat dispatch for the same patch waits for the first. One group for every
+  # remediation would lose runs, because GitHub keeps only one pending run per group and cancels the
+  # older one when a third arrives.
+  group: ${{ 'https://STAGING_ORIGIN_TO_FILL_IN' != '' && format('verify-{0}', 'https://STAGING_ORIGIN_TO_FILL_IN') || format('remediate-{0}', inputs.patch_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -75,7 +83,7 @@ jobs:
     # A release tag, never a branch: the runner follows this file's commit, so this is the one thing
     # to pin. 1.1.0 is the earliest tag this file works with, because it is the first to accept
     # `environment`; move to a later one by changing this line.
-    uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.1.0
+    uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.0
     with:
       patch_id: ${{ inputs.patch_id }}
       site_id: ${{ inputs.site_id }}

@@ -15,8 +15,10 @@
 # What this needs before it will run:
 #
 #   * Nothing secret from Phone Home. With `id-token: write` below, each job proves it is a run of
-#     this repository and Phone Home hands it the linked site's token. A repository Phone Home
-#     has not linked can set a PHONEHOME_TOKEN secret instead and pass it as phonehome_token.
+#     this repository and Phone Home hands it the linked site's token, with a short-lived run token
+#     for the run's own requests to Phone Home. A repository Phone Home has not linked can set a
+#     PHONEHOME_TOKEN secret instead and pass it as phonehome_token, but such a run gets no run
+#     token and will stop working once Phone Home requires one, so prefer linking the repository.
 #   * Secrets STAGING_BASIC_AUTH_USER / _PASSWORD — only if the environment sits behind an auth
 #     prompt, which staging commonly does. Without them the runner photographs the prompt and
 #     reports a missing required element on every page.
@@ -101,7 +103,7 @@ jobs:
     needs: pair
     # A release tag, never a branch: the runner follows this file's commit, so this is the one thing
     # to pin. Use the same tag here and in `verify`, and the same one the site's remediate.yml uses.
-    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.1.0
+    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.2.0
     with:
       mode: capture
       run_id: ${{ needs.pair.outputs.run_id }}
@@ -123,7 +125,7 @@ jobs:
 
   verify:
     needs: [pair, deploy]
-    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.1.0 # the same tag as `baseline`
+    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.2.0 # the same tag as `baseline`
     with:
       mode: compare
       # The lock file the comparison waits for the environment to report. Change it to

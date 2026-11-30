@@ -100,7 +100,8 @@ on:
       phonehome_token:
         description: >-
           The site's Phone Home token. Optional: with `id-token: write` granted, the run proves its
-          identity to Phone Home and is handed the linked site's token instead.
+          identity to Phone Home and is handed the linked site's token instead, with a run token
+          for its requests to Phone Home. A run given this secret has no run token.
         required: false
       composer_auth:
         description: 'COMPOSER_AUTH json, if this site resolves commercial Craft plugins.'
@@ -523,21 +524,33 @@ jobs:
       # The pull request is opened whatever happens here. Without a token the body cannot carry
       # the assessment and Phone Home cannot be told where the pull request is, and both of those
       # are said in the run rather than allowed to stop a pushed branch from getting its request.
-      - name: Obtain the site token
+      #
+      # This job talks only to Phone Home, never to the site, so it keeps only the token Phone Home
+      # should be sent: the run token from the exchange, or the site token when there is none, as
+      # when the caller supplied its own `phonehome_token`. Both come from one exchange, because
+      # Phone Home accepts each identity token once, and both are masked before anything else runs.
+      - name: Obtain the run token
         env:
           PHV_TOKEN: ${{ secrets.phonehome_token }}
           PHV_DASHBOARD_ORIGIN: ${{ inputs.dashboard_origin }}
           PHV_ORIGIN: ${{ inputs.verify_origin }}
         run: |
-          token="$(bash runner/tools/site-verification/ci/site-token.sh || true)"
+          answer="$(bash runner/tools/site-verification/ci/site-token.sh --json || true)"
+          token="$(printf '%s' "$answer" | jq -r '.token // empty' 2>/dev/null || true)"
+          run_token="$(printf '%s' "$answer" | jq -r '.run_token // empty' 2>/dev/null || true)"
           if [ -n "$token" ]; then
             echo "::add-mask::${token}"
-          else
-            echo "::warning::No site token could be obtained, so the pull request is opened without the assessment behind it and Phone Home is not told where it is."
           fi
-          echo "PHONEHOME_TOKEN=${token}" >> "$GITHUB_ENV"
+          if [ -n "$run_token" ]; then
+            echo "::add-mask::${run_token}"
+          fi
+          dashboard_token="${run_token:-$token}"
+          if [ -z "$dashboard_token" ]; then
+            echo "::warning::No token could be obtained, so the pull request is opened without the assessment behind it and Phone Home is not told where it is."
+          fi
+          echo "PHV_DASHBOARD_TOKEN=${dashboard_token}" >> "$GITHUB_ENV"
 
-      # The judgement behind this change, read from Phone Home with the site token the run already
+      # The judgement behind this change, read from Phone Home with the token the run already
       # holds. A dashboard that cannot be reached is said so in the body rather than left as a
       # silent omission, so the fetch is allowed to fail here and the script handles the gap.
       - name: Read the assessment behind the patch
@@ -548,10 +561,10 @@ jobs:
           SITE_ID: ${{ inputs.site_id }}
         run: |
           context=""
-          if [ -n "${PHONEHOME_TOKEN}" ]; then
+          if [ -n "${PHV_DASHBOARD_TOKEN}" ]; then
             context="$(curl -sS --fail-with-body --max-time 30 --get "$DASHBOARD_ORIGIN/api/patches/$PATCH_ID/remediation-context" \
               --data-urlencode "site_id=$SITE_ID" \
-              -H "X-Auth-Token: ${PHONEHOME_TOKEN}" -H 'Accept: application/json' 2>/dev/null || true)"
+              -H "X-Auth-Token: ${PHV_DASHBOARD_TOKEN}" -H 'Accept: application/json' 2>/dev/null || true)"
           fi
           {
             echo 'json<<CONTEXT'
@@ -604,7 +617,7 @@ jobs:
           bash runner/tools/site-verification/ci/open-pr.sh
 
       - name: Tell Phone Home where the pull request is
-        if: steps.pr.outputs.url != '' && env.PHONEHOME_TOKEN != ''
+        if: steps.pr.outputs.url != '' && env.PHV_DASHBOARD_TOKEN != ''
         env:
           DASHBOARD_ORIGIN: ${{ inputs.dashboard_origin }}
           PATCH_ID: ${{ inputs.patch_id }}
@@ -613,7 +626,7 @@ jobs:
         run: |
           body="$(jq -n --arg url "$PR_URL" --arg site_id "$SITE_ID" '{pull_request_url: $url, site_id: $site_id}')"
           curl -sS --fail-with-body --max-time 30 -X POST "$DASHBOARD_ORIGIN/api/patches/$PATCH_ID/remediation" \
-            -H "X-Auth-Token: ${PHONEHOME_TOKEN}" \
+            -H "X-Auth-Token: ${PHV_DASHBOARD_TOKEN}" \
             -H 'Content-Type: application/json' \
             -H 'Accept: application/json' \
             -d "$body"

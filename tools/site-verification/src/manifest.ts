@@ -131,8 +131,8 @@ function postJson(url: string, token: string, insecureTls: boolean, body = '{}',
 /**
  * Reports a finished result to Phone Home.
  *
- * Authenticated with the site's own Phone Home token -- the same one the runner already holds in
- * order to read the manifest -- so reporting introduces no second credential.
+ * Authenticated with the token the caller chose with `dashboardToken()`: the run's short-lived run
+ * token when it holds one, otherwise the site token it already holds to read the manifest.
  *
  * Never throws. A run is evidence about the site, and it is already written to the bundle by the
  * time this is called; an unreachable dashboard must not turn a real result into a failed run.
@@ -176,7 +176,8 @@ function parseRunId(body: string): number | null {
 }
 
 /**
- * A request to the dashboard, with the site token attached.
+ * A request to the dashboard, with the given token attached. Callers pass `dashboardToken()`, so this
+ * is the run token whenever the run holds one.
  *
  * Shared by every baseline call so the transport, the timeout and the TLS decision are written
  * once. Bodies come back as a Buffer because half of these are PNGs.

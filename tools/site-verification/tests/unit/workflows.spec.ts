@@ -156,8 +156,8 @@ test('a dispatch with no environment skips the pair and still opens the pull req
 });
 
 test('a pushed branch gets its pull request even when Phone Home cannot be reached', () => {
-    expect(job('pull_request')).toContain('site-token.sh || true');
-    expect(job('pull_request')).toContain("if: steps.pr.outputs.url != '' && env.PHONEHOME_TOKEN != ''");
+    expect(job('pull_request')).toContain('site-token.sh --json || true');
+    expect(job('pull_request')).toContain("if: steps.pr.outputs.url != '' && env.PHV_DASHBOARD_TOKEN != ''");
 });
 
 test('the nested verification workflow is taken from the remediation workflow commit', () => {
@@ -235,7 +235,7 @@ test('the example callers pin the shared workflows to one release tag, never a b
     const refs = examples.flatMap((text) => [...text.matchAll(/uses: zaengle\/phone-home-workflows\/\.github\/workflows\/[a-z-]+\.yml@(\S+)/g)].map((match) => match[1]));
 
     expect(refs).toHaveLength(3);
-    expect(new Set(refs)).toEqual(new Set(['1.1.0']));
+    expect(new Set(refs)).toEqual(new Set(['1.2.0']));
 });
 
 test('every step that touches composer.json or composer.lock runs inside working_directory', () => {
@@ -376,6 +376,7 @@ test('the Access pair Phone Home hands a run with the site token is masked befor
     expect(step).toContain('site-token.sh --json');
     expect(step).toContain('console.log("::add-mask::" + value)');
     expect(step).toContain('publish("PHV_TOKEN", answer.token)');
+    expect(step).toContain('publish("PHV_RUN_TOKEN", answer.run_token)');
     expect(step).toContain('publish("PHV_CF_ACCESS_CLIENT_ID", access.client_id)');
     expect(step).toContain('publish("PHV_CF_ACCESS_CLIENT_SECRET", access.client_secret)');
     expect(step).toContain('if (access.client_id && access.client_secret)');
@@ -558,7 +559,117 @@ test('the example callers write their origins and environment in, and ignore the
     expect(verifyExample.match(/\n {6}dashboard_origin: https:\/\/PHONE_HOME_ORIGIN_TO_FILL_IN\n/g)).toHaveLength(2);
     expect(verifyExample.match(/\n {6}environment: staging\n/g)).toHaveLength(2);
 
-    // Both callers share one concurrency group per environment.
-    expect(remediateExample).toContain('group: verify-https://STAGING_ORIGIN_TO_FILL_IN');
+    // With an origin, both callers share one concurrency group per environment. Without one, a
+    // remediation's group is its patch's, so dispatches for different patches cannot cancel each
+    // other's pending runs.
+    expect(remediateExample).toContain(
+        "group: ${{ 'https://STAGING_ORIGIN_TO_FILL_IN' != '' && format('verify-{0}', 'https://STAGING_ORIGIN_TO_FILL_IN') || format('remediate-{0}', inputs.patch_id) }}",
+    );
     expect(verifyExample).toContain('group: verify-https://STAGING_ORIGIN_TO_FILL_IN');
+});
+
+/** The `run: |` script of the named step in a job's text, unindented. */
+function stepScript(text: string, name: string): string {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    return text.match(new RegExp(`- name: ${escaped}\\n(?:.*\\n)*? {8}run: \\|\\n((?: {10}.*\\n|\\n)+)`))?.[1].replace(/^ {10}/gm, '') ?? '';
+}
+
+/**
+ * A stand-in for ci/site-token.sh that counts its calls and answers what it is told, so a step's
+ * own script can be run outside a job.
+ */
+function fakeSiteToken(dir: string, answer: string | null): string {
+    const calls = join(dir, 'site-token-calls');
+    spawnSync('mkdir', ['-p', dir]);
+    writeFileSync(join(dir, 'site-token.sh'), answer === null
+        ? `echo "$*" >> '${calls}'\nexit 1\n`
+        : `echo "$*" >> '${calls}'\nprintf '%s' '${answer}'\n`);
+
+    return calls;
+}
+
+test('each job that obtains a token does a single exchange, because Phone Home accepts each identity token once', () => {
+    // A second exchange in one job would present the same GitHub identity token twice, and Phone
+    // Home refuses the second. One `--json` call yields the site token and the run token together.
+    const exchanges = (text: string) => code(text).match(/site-token\.sh/g)?.length ?? 0;
+
+    const requesting = jobNames(remediate).filter((name) => exchanges(job(name)) > 0);
+    expect(requesting).toEqual(['pull_request']);
+    for (const name of requesting) {
+        expect(exchanges(job(name)), name).toBe(1);
+        expect(code(job(name))).toContain('site-token.sh --json');
+    }
+    expect(exchanges(verificationJob())).toBe(1);
+    expect(code(verificationJob())).toContain('site-token.sh --json');
+});
+
+test('the verification job masks and publishes both tokens from its one exchange', () => {
+    const script = stepScript(verificationJob(), 'Obtain the site token');
+    expect(script).not.toBe('');
+
+    const obtain = (answer: string) => {
+        const temp = mkdtempSync(join(tmpdir(), 'phv-token-'));
+        const calls = fakeSiteToken(join(temp, 'ci'), answer);
+        const env = join(temp, 'env');
+        writeFileSync(env, '');
+        const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], { cwd: temp, env: { PATH: process.env.PATH ?? '', GITHUB_ENV: env }, encoding: 'utf8' });
+
+        return { status: run.status, stdout: run.stdout, stderr: run.stderr, env: readFileSync(env, 'utf8'), calls: readFileSync(calls, 'utf8') };
+    };
+
+    const both = obtain(JSON.stringify({ token: 'site-token', run_token: 'run-token', run_token_expires_at: '2026-12-01T12:00:00Z' }));
+    expect(both.status, both.stderr).toBe(0);
+    expect(both.calls).toBe('--json\n');
+    expect(both.stdout).toContain('::add-mask::site-token');
+    expect(both.stdout).toContain('::add-mask::run-token');
+    expect(both.env).toContain('PHV_TOKEN<<PHV_EOF\nsite-token\nPHV_EOF\n');
+    expect(both.env).toContain('PHV_RUN_TOKEN<<PHV_EOF\nrun-token\nPHV_EOF\n');
+
+    // A caller's own secret makes no exchange, so there is no run token to publish and the runner
+    // falls back to the site token.
+    const siteOnly = obtain(JSON.stringify({ token: 'site-token' }));
+    expect(siteOnly.status, siteOnly.stderr).toBe(0);
+    expect(siteOnly.env).toContain('PHV_TOKEN<<PHV_EOF\nsite-token\nPHV_EOF\n');
+    expect(siteOnly.env).not.toContain('PHV_RUN_TOKEN');
+});
+
+test('the pull request job sends Phone Home the run token, or the site token only when there is none', () => {
+    const pullRequest = job('pull_request');
+    const script = stepScript(pullRequest, 'Obtain the run token');
+    expect(script).not.toBe('');
+
+    // Every request this job makes goes to Phone Home, and each one carries the one token chosen here.
+    const sends = [...code(pullRequest).matchAll(/X-Auth-Token: \$\{([A-Z_]+)\}/g)].map((match) => match[1]);
+    expect(sends).toHaveLength(2);
+    expect(new Set(sends)).toEqual(new Set(['PHV_DASHBOARD_TOKEN']));
+    expect(code(pullRequest)).not.toContain('PHONEHOME_TOKEN');
+
+    const obtain = (answer: string | null) => {
+        const temp = mkdtempSync(join(tmpdir(), 'phv-token-'));
+        const calls = fakeSiteToken(join(temp, 'runner/tools/site-verification/ci'), answer);
+        const env = join(temp, 'env');
+        writeFileSync(env, '');
+        const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], { cwd: temp, env: { PATH: process.env.PATH ?? '', GITHUB_ENV: env }, encoding: 'utf8' });
+
+        return { status: run.status, stdout: run.stdout, env: readFileSync(env, 'utf8'), calls: readFileSync(calls, 'utf8') };
+    };
+
+    const both = obtain(JSON.stringify({ token: 'site-token', run_token: 'run-token' }));
+    expect(both.status).toBe(0);
+    expect(both.calls).toBe('--json\n');
+    expect(both.stdout).toContain('::add-mask::site-token');
+    expect(both.stdout).toContain('::add-mask::run-token');
+    expect(both.env).toBe('PHV_DASHBOARD_TOKEN=run-token\n');
+
+    const siteOnly = obtain(JSON.stringify({ token: 'site-token' }));
+    expect(siteOnly.status).toBe(0);
+    expect(siteOnly.stdout).toContain('::add-mask::site-token');
+    expect(siteOnly.env).toBe('PHV_DASHBOARD_TOKEN=site-token\n');
+
+    // No token at all still lets the pull request open, and says why the body is thinner.
+    const none = obtain(null);
+    expect(none.status).toBe(0);
+    expect(none.stdout).toContain('::warning::No token could be obtained');
+    expect(none.env).toBe('PHV_DASHBOARD_TOKEN=\n');
 });

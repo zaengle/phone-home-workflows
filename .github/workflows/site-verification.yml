@@ -115,7 +115,9 @@ on:
         description: >-
           The site's Phone Home token. Optional: a job with `id-token: write` proves its identity
           to Phone Home and is handed the linked site's token instead, so a repository Phone Home
-          knows about need not hold one. Also authenticates to the dashboard.
+          knows about need not hold one. A run given this secret makes no exchange, so it has no
+          run token and authenticates to the dashboard with this token, which Phone Home will stop
+          accepting there once it requires run tokens.
         required: false
       basic_auth_user:
         description: 'HTTP basic username, if the environment sits behind one.'
@@ -253,6 +255,13 @@ jobs:
       # The secret when the repository holds one; otherwise the run proves who it is and Phone Home
       # hands over the linked site's token. Masked so it cannot appear in a log either way.
       #
+      # The same answer carries a short-lived run token, which is what the runner presents to Phone
+      # Home when it reports the result and stores or reads a baseline. The site token goes only to
+      # the site's plugin API. Both come from this one exchange, because Phone Home accepts each
+      # identity token once, and both are masked before either is published. A run given a
+      # `phonehome_token` secret makes no exchange and gets no run token, so the runner falls back to
+      # the site token for Phone Home and the script warns that this will stop working.
+      #
       # Phone Home answers with the site's Cloudflare Access service token as well, when the site
       # holds one, so a site behind Access needs no copy of it in this repository. It is masked and
       # published the same way. A pair the repository holds as secrets wins over it in the next
@@ -273,6 +282,12 @@ jobs:
                 require("fs").appendFileSync(process.env.GITHUB_ENV, name + "<<PHV_EOF\n" + value + "\nPHV_EOF\n");
               };
               publish("PHV_TOKEN", answer.token);
+              if (answer.run_token) {
+                publish("PHV_RUN_TOKEN", answer.run_token);
+                if (answer.run_token_expires_at) {
+                  console.log("Phone Home handed this run a run token that expires at " + answer.run_token_expires_at + ".");
+                }
+              }
               const access = answer.cloudflare_access || {};
               if (access.client_id && access.client_secret) {
                 publish("PHV_CF_ACCESS_CLIENT_ID", access.client_id);

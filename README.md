@@ -13,7 +13,7 @@ The runner reads what to check from the site's [Phone Home plugin](https://githu
 A site calls the workflows from its own repository, pinned to a release tag:
 
 ```yaml
-uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.1.0
+uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.0
 ```
 
 Copy the callers in `tools/site-verification/examples/` to start. Always pin a release tag, never a branch or a commit.
@@ -22,7 +22,18 @@ Each caller names the GitHub environment in its own repository that may act for 
 
 The caller also writes its own `verify_origin` (or `origin`) and `dashboard_origin` into its `with:` block, rather than taking them from what a dispatch sends.
 
+## Upgrading from 1.1.0
+
+A site moving from `1.1.0` to `1.2.0` moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.0`. Nothing else in the callers changes, and no new secret, input or permission is needed.
+
+From `1.2.0`, a job that obtains its token from Phone Home receives two tokens from the one exchange it makes. The site token goes only to the site's plugin API, and a short-lived run token goes only to Phone Home, for reporting results, storing and reading baselines, uploading screenshots and reading or recording the remediation.
+
+A caller that passes its own `phonehome_token` secret makes no exchange and so receives no run token. Its runs keep working for now, because they send Phone Home the site token as before, but each run warns that this will stop working once Phone Home requires run tokens. Such a site should link its repository and environments in Phone Home, then remove the `phonehome_token` secret from its callers so that every run obtains its tokens from the exchange.
+
 ## Upgrading from 1.0.0
+
+A site still on `1.0.0` follows these steps and then moves straight to `1.2.0`, using `@1.2.0` wherever the steps below say `@1.1.0`.
+
 
 A site moving from `1.0.0` to `1.1.0` changes the following, and nothing else.
 

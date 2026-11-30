@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { cfAccessHeaders, continueWithAccess } from '../../src/access';
-import { siteAccessHeaders } from '../../src/config';
+import { dashboardToken, siteAccessHeaders } from '../../src/config';
 import { bundlePaths, fetchReport, isAbort, postArtifact, USER_AGENT } from '../../src/manifest';
 
 test('the plugin API receives both staging basic auth and the Phone Home token', async () => {
@@ -154,6 +154,133 @@ for (const separateApi of [false, true]) {
         expect(result.pending).toBe(true);
     });
 }
+
+test.describe('the run token', () => {
+    test('is what Phone Home is sent when the run holds one, and the site token is used otherwise', () => {
+        expect(dashboardToken({ token: 'site-token', runToken: 'run-token' })).toBe('run-token');
+        expect(dashboardToken({ token: 'site-token', runToken: null })).toBe('site-token');
+    });
+
+    test('goes to the dashboard in place of the site token, which still goes to the plugin API', async () => {
+        const result = await loadCaptureConfig({ separateApi: false, env: { PHV_RUN_TOKEN: 'run-token' } });
+
+        expect(result.api).toHaveLength(1);
+        expect(result.api[0]['x-auth-token']).toBe('site-token');
+        expect(result.dashboard).not.toHaveLength(0);
+        for (const headers of result.dashboard) {
+            expect(headers['x-auth-token']).toBe('run-token');
+        }
+    });
+
+    test('is not needed: without one the dashboard is sent the site token, as before', async () => {
+        // An empty value is what a workflow publishes when the exchange carried no run token.
+        for (const env of [{}, { PHV_RUN_TOKEN: '' }]) {
+            const result = await loadCaptureConfig({ separateApi: false, env });
+
+            expect(result.api[0]['x-auth-token']).toBe('site-token');
+            expect(result.dashboard).not.toHaveLength(0);
+            for (const headers of result.dashboard) {
+                expect(headers['x-auth-token']).toBe('site-token');
+            }
+        }
+    });
+
+    /**
+     * A whole capture against a stand-in site and a stand-in Phone Home that accepts the result and
+     * the baseline, so every request the runner makes in a real run is seen: the manifest read and
+     * the page render on the site, and the baseline check, the result, the baseline upload and its
+     * seal on the dashboard.
+     */
+    test('reaches every dashboard request of a capture run and never the site', async () => {
+        const site: { path: string; token: string | undefined }[] = [];
+        const dashboard: { method: string; path: string; token: string | undefined }[] = [];
+        const siteServer = await listen((request, response) => {
+            site.push({ path: request.url ?? '', token: request.headers['x-auth-token'] as string | undefined });
+            if (request.url === '/actions/phonehome/api') {
+                response.setHeader('Content-Type', 'application/json');
+                response.end(MANIFEST);
+                return;
+            }
+            response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><h1>Home</h1>');
+        });
+        const phoneHome = await listen((request, response) => {
+            dashboard.push({ method: request.method ?? '', path: request.url ?? '', token: request.headers['x-auth-token'] as string | undefined });
+            request.resume();
+            request.on('end', () => {
+                response.setHeader('Content-Type', 'application/json');
+                const path = request.url ?? '';
+                if (request.method === 'GET' && path.startsWith('/api/verification-baselines/')) {
+                    response.writeHead(404).end('{}');
+                } else if (path === '/api/verification-runs') {
+                    response.writeHead(201).end(JSON.stringify({ id: 1 }));
+                } else if (path === '/api/verification-baselines') {
+                    response.writeHead(201).end(JSON.stringify({ id: 5 }));
+                } else if (path.startsWith('/api/verification-baselines/5/files')) {
+                    response.writeHead(201).end('{}');
+                } else if (path === '/api/verification-baselines/5/seal') {
+                    response.writeHead(200).end('{}');
+                } else {
+                    response.writeHead(404).end('{}');
+                }
+            });
+        });
+        const origin = `http://127.0.0.1:${siteServer.port}`;
+        const runId = `run-token-${process.pid}`;
+        const bundle = join(runner, 'runs', new URL(origin).host.replace(/[^a-z0-9.-]/gi, '_'), runId);
+        try {
+            const run = await promisify(execFile)(process.execPath, ['node_modules/playwright/cli.js', 'test'], {
+                cwd: runner,
+                env: {
+                    ...process.env,
+                    PHV_BUNDLE_OWNER: undefined,
+                    PHV_MODE: 'capture', PHV_RUN_ID: runId, PHV_ORIGIN: origin, PHV_API_ORIGIN: '',
+                    PHV_TOKEN: 'site-token', PHV_RUN_TOKEN: 'run-token',
+                    PHV_DASHBOARD_ORIGIN: `http://127.0.0.1:${phoneHome.port}`, PHV_REPLACE: '0', PHV_STABILITY_SAMPLES: '1',
+                },
+                timeout: 60_000,
+            }).catch((error: { stdout: string; stderr: string }) => error);
+
+            expect(run.stdout, run.stderr).toContain('capture: PASSED');
+            expect(dashboard.map((request) => `${request.method} ${request.path}`)).toEqual(expect.arrayContaining([
+                `GET /api/verification-baselines/${runId}`,
+                'POST /api/verification-runs',
+                'POST /api/verification-baselines',
+                'POST /api/verification-baselines/5/seal',
+            ]));
+            for (const request of dashboard) {
+                expect(request.token, `${request.method} ${request.path}`).toBe('run-token');
+            }
+            expect(site.some((request) => request.path === '/actions/phonehome/api' && request.token === 'site-token')).toBe(true);
+            for (const request of site) {
+                expect(request.token, request.path).not.toBe('run-token');
+            }
+        } finally {
+            rmSync(bundle, { recursive: true, force: true });
+            await close(siteServer.server);
+            await close(phoneHome.server);
+        }
+    });
+});
+
+test('every call to Phone Home in the runner takes its token from dashboardToken, and every call to the site takes the site token', () => {
+    // The capture run above sees the dashboard calls a capture makes. A comparison also pulls the
+    // baseline and posts screenshots, so the call sites themselves are read to cover those too.
+    const sources = ['src/reporter.ts', 'playwright.config.ts'].map((file) => readFileSync(join(runner, file), 'utf8')).join('\n');
+    const calls = (name: string) => [...sources.matchAll(new RegExp(`\\b${name}\\(([\\s\\S]*?)\\);`, 'g'))].map((match) => match[1]);
+
+    for (const name of ['reportRun', 'pushBaseline', 'baselineExists', 'pullBaseline', 'postArtifact']) {
+        expect(calls(name), name).not.toHaveLength(0);
+        for (const args of calls(name)) {
+            expect(args, name).toMatch(/dashboardToken\((?:this\.)?config\)/);
+            expect(args, name).not.toMatch(/config\.token\b/);
+        }
+    }
+    expect(calls('fetchReport')).not.toHaveLength(0);
+    for (const args of calls('fetchReport')) {
+        expect(args).toContain('config.token');
+        expect(args).not.toContain('dashboardToken');
+    }
+});
 
 test.describe('a Cloudflare Access service token', () => {
     test('is sent to the plugin API on the site origin', async () => {

@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { runConfig, siteAccessHeaders } from './src/config';
+import { dashboardToken, runConfig, siteAccessHeaders } from './src/config';
 import {
     bundleObjections,
     bundlePaths,
@@ -101,7 +101,7 @@ async function prepareCapture(): Promise<void> {
     // Asked before any work starts, and only when there is nothing local to judge by -- which is
     // every CI job, and the case where the local refusal below cannot fire at all.
     if (existing === null && !config.replace && config.dashboardOrigin !== null) {
-        const held = await baselineExists(config.dashboardOrigin, config.token, config.runId, config.dashboardInsecureTls);
+        const held = await baselineExists(config.dashboardOrigin, dashboardToken(config), config.runId, config.dashboardInsecureTls);
 
         if (held) {
             abort('bundle_exists', [
@@ -162,7 +162,7 @@ async function prepareCompare(): Promise<void> {
     // machine, a container that did not exist an hour ago. If the dashboard holds the bundle, it is
     // rebuilt here before anything reads it, which is what makes the runner disposable.
     if (readCaptureRecord(config.bundleDir) === null && config.dashboardOrigin !== null) {
-        const pulled = await pullBaseline(config.dashboardOrigin, config.token, config.runId, config.bundleDir, config.dashboardInsecureTls);
+        const pulled = await pullBaseline(config.dashboardOrigin, dashboardToken(config), config.runId, config.bundleDir, config.dashboardInsecureTls);
 
         process.stdout.write(
             pulled.ok
