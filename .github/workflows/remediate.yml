@@ -88,14 +88,6 @@ on:
         required: false
         type: string
         default: '.'
-      runner_ref:
-        description: >-
-          Which commit of the runner to use. Empty means the commit this workflow file was read
-          from, so pinning `remediate.yml@<tag>` in the calling repository pins the runner with it
-          and the two cannot drift apart. Set it only to run a different runner deliberately.
-        required: false
-        type: string
-        default: ''
     secrets:
       phonehome_token:
         description: >-
@@ -120,7 +112,8 @@ permissions: {}
 
 jobs:
   # Settles three facts before any work starts: whether the branch already exists, whether a pull
-  # request for it is already open, and which commit of the runner to use.
+  # request for it is already open, and where the lock file is. The runner needs no settling: every
+  # job checks it out at `job.workflow_sha`, the commit this file was read from.
   #
   # An open pull request is a dispatch that already finished, and a new dispatch leaves it alone.
   # A re-run of this run is different: somebody asked for the verification to be redone, so it is,
@@ -137,7 +130,6 @@ jobs:
     outputs:
       existing: ${{ steps.branch.outputs.existing }}
       has_pr: ${{ steps.branch.outputs.has_pr }}
-      runner_ref: ${{ steps.run.outputs.runner_ref }}
       lock_path: ${{ steps.lock.outputs.lock_path }}
 
     steps:
@@ -208,15 +200,6 @@ jobs:
 
           echo "existing=$existing" >> "$GITHUB_OUTPUT"
 
-      # The runner pin is `job.workflow_sha`: the commit of the workflow file that defines this job,
-      # which for a reusable workflow is this file's own commit. It is read here, in a step, because
-      # the `job` context is not available where a reusable workflow is called with inputs.
-      - name: Pin the runner
-        id: run
-        env:
-          RUNNER_REF: ${{ inputs.runner_ref || job.workflow_sha }}
-        run: echo "runner_ref=$RUNNER_REF" >> "$GITHUB_OUTPUT"
-
       # The lock file's path from the repository root, for the comparison's checkout of it. Spelled
       # without a leading `./` or a trailing slash, because the checkout matches it as a pattern and
       # `./composer.lock` or `src//composer.lock` would match nothing.
@@ -261,7 +244,6 @@ jobs:
       dashboard_origin: ${{ inputs.dashboard_origin }}
       environment: ${{ inputs.environment }}
       patch_id: ${{ inputs.patch_id }}
-      runner_ref: ${{ needs.check.outputs.runner_ref }}
     secrets:
       phonehome_token: ${{ secrets.phonehome_token }}
       basic_auth_user: ${{ secrets.basic_auth_user }}
@@ -297,6 +279,8 @@ jobs:
       - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
         with:
           php-version: ${{ inputs.php_version }}
+          # No token for this job's Composer to find; setup-php uses it only to raise rate limits.
+          github-token: ''
 
       # The script is in the runner (ci/resolve-change.sh) so it can be tested against a stand-in
       # Composer. It runs inside `working_directory`, where the site's composer.json and lock file
@@ -305,9 +289,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zaengle/phone-home-workflows
-          ref: ${{ needs.check.outputs.runner_ref }}
+          ref: ${{ job.workflow_sha }}
           path: .phonehome-runner
           persist-credentials: false
+
+      # The runner must be the commit this workflow file was read from, so a caller pinning a release
+      # tag runs that release's code and nothing else. Checked before anything from it runs.
+      - name: Check the runner is this workflow's own commit
+        env:
+          EXPECTED: ${{ job.workflow_sha }}
+        run: |
+          actual="$(git -C .phonehome-runner rev-parse HEAD)"
+          if [ "$actual" != "$EXPECTED" ]; then
+            echo "::error::The runner checked out at $actual is not the commit this workflow was read from ($EXPECTED), so the run stops before using it."
+            exit 1
+          fi
 
       - name: Resolve the change
         id: resolve
@@ -446,13 +442,28 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check out the runner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zaengle/phone-home-workflows
-          ref: ${{ needs.check.outputs.runner_ref }}
+          ref: ${{ job.workflow_sha }}
           path: runner
+          persist-credentials: false
+
+      # The runner must be the commit this workflow file was read from, so a caller pinning a release
+      # tag runs that release's code and nothing else. Checked before anything from it runs.
+      - name: Check the runner is this workflow's own commit
+        env:
+          EXPECTED: ${{ job.workflow_sha }}
+        run: |
+          actual="$(git -C runner rev-parse HEAD)"
+          if [ "$actual" != "$EXPECTED" ]; then
+            echo "::error::The runner checked out at $actual is not the commit this workflow was read from ($EXPECTED), so the run stops before using it."
+            exit 1
+          fi
 
       - name: Deploy the branch to the verification environment
         id: deploy
@@ -479,7 +490,6 @@ jobs:
       dashboard_origin: ${{ inputs.dashboard_origin }}
       environment: ${{ inputs.environment }}
       patch_id: ${{ inputs.patch_id }}
-      runner_ref: ${{ needs.check.outputs.runner_ref }}
       expect_change: true
       expect_package: ${{ inputs.package }}
       expect_version: ${{ inputs.version }}
@@ -511,6 +521,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The body is composed by a script in the runner (ci/pr-body.sh) with its own tests, so the
       # sentences a reviewer reads were exercised before any job ran them.
@@ -518,8 +530,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zaengle/phone-home-workflows
-          ref: ${{ needs.check.outputs.runner_ref }}
+          ref: ${{ job.workflow_sha }}
           path: runner
+          persist-credentials: false
+
+      # The runner must be the commit this workflow file was read from, so a caller pinning a release
+      # tag runs that release's code and nothing else. Checked before anything from it runs.
+      - name: Check the runner is this workflow's own commit
+        env:
+          EXPECTED: ${{ job.workflow_sha }}
+        run: |
+          actual="$(git -C runner rev-parse HEAD)"
+          if [ "$actual" != "$EXPECTED" ]; then
+            echo "::error::The runner checked out at $actual is not the commit this workflow was read from ($EXPECTED), so the run stops before using it."
+            exit 1
+          fi
 
       # The pull request is opened whatever happens here. Without a token the body cannot carry
       # the assessment and Phone Home cannot be told where the pull request is, and both of those
@@ -544,6 +569,17 @@ jobs:
           if [ -n "$run_token" ]; then
             echo "::add-mask::${run_token}"
           fi
+          # A value that is not plainly a token is dropped before it can reach GITHUB_ENV, where a
+          # line break in it could set a variable of its own.
+          token_pattern='^[A-Za-z0-9._~+/=-]+$'
+          if [ -n "$token" ] && [[ ! "$token" =~ $token_pattern ]]; then
+            echo "::warning::Phone Home answered with a site token that is not a token, so it is not used."
+            token=""
+          fi
+          if [ -n "$run_token" ] && [[ ! "$run_token" =~ $token_pattern ]]; then
+            echo "::warning::Phone Home answered with a run token that is not a token, so it is not used."
+            run_token=""
+          fi
           dashboard_token="${run_token:-$token}"
           if [ -z "$dashboard_token" ]; then
             echo "::warning::No token could be obtained, so the pull request is opened without the assessment behind it and Phone Home is not told where it is."
@@ -566,10 +602,12 @@ jobs:
               --data-urlencode "site_id=$SITE_ID" \
               -H "X-Auth-Token: ${PHV_DASHBOARD_TOKEN}" -H 'Accept: application/json' 2>/dev/null || true)"
           fi
+          # A delimiter nobody can predict, so nothing in Phone Home's answer can end the block early.
+          delimiter="CONTEXT_$(openssl rand -hex 16)"
           {
-            echo 'json<<CONTEXT'
+            echo "json<<${delimiter}"
             printf '%s\n' "$context"
-            echo 'CONTEXT'
+            echo "${delimiter}"
           } >> "$GITHUB_OUTPUT"
 
       # The verdict is read from what the runner reported, never from a job's status. A job's status

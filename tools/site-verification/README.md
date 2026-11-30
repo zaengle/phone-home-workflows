@@ -70,6 +70,7 @@ told which baseline it is comparing against. Generating one would compare a run 
 |---|---|
 | `PHV_ORIGIN` | Origin the manifest's relative paths resolve against |
 | `PHV_TOKEN` | The site's plugin API token. In CI a job can obtain it from Phone Home instead; see below |
+| `PHV_SITE_URL` | The site Phone Home named when it handed the run its token. When set, the run refuses to start unless `PHV_ORIGIN`, and a different `PHV_API_ORIGIN`, is https on exactly its host and port. The shared workflow sets it from the exchange |
 | `PHV_RUN_TOKEN` | A short-lived token Phone Home issued for this run, sent to Phone Home in place of `PHV_TOKEN` and never to the site. Optional; without it Phone Home is sent `PHV_TOKEN` |
 | `PHV_RUN_ID` | Identifies the frozen bundle |
 | `PHV_API_ORIGIN` | Plugin API origin, when it differs from the site origin |
@@ -120,6 +121,19 @@ from its answer, masks both, and publishes the run token as `PHV_RUN_TOKEN` besi
 runner chooses the token for each request to Phone Home in one place, `dashboardToken()` in
 `src/config.ts`, which returns the run token when there is one and the site token otherwise.
 `ci/site-token.sh --run-token` prints the run token alone, for a step that needs nothing else.
+
+The exchange also names the site the token belongs to, under `site.url`, and an answer that names
+none is refused. The shared workflow passes it to the runner as `PHV_SITE_URL`, and the runner's
+configuration, before anything is sent anywhere, refuses to run unless the origin it renders is
+https on exactly that site's host and port. A separate `api_origin` is held to the same host. Hosts
+are compared exactly, so `www.example.com` and `example.com` are different sites, and a trailing
+slash or a path makes no difference. The dashboard origin must be https, except for `localhost`
+or `127.0.0.1` in local work.
+
+The runner is always checked out at `job.workflow_sha`, the commit the workflow file was read from,
+and each job checks that before it uses the runner. A caller cannot choose another commit, so
+pinning a release tag pins the code that runs. Every value the token step writes to `GITHUB_ENV`
+must look like a token, and each block is written under a random delimiter.
 
 A run given a `phonehome_token` secret makes no exchange and has no run token, so it sends Phone
 Home the site token, as every run did before 1.2.0. `ci/site-token.sh` warns when this happens,

@@ -13,7 +13,7 @@ The runner reads what to check from the site's [Phone Home plugin](https://githu
 A site calls the workflows from its own repository, pinned to a release tag:
 
 ```yaml
-uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.0
+uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.1
 ```
 
 Copy the callers in `tools/site-verification/examples/` to start. Always pin a release tag, never a branch or a commit.
@@ -22,9 +22,17 @@ Each caller names the GitHub environment in its own repository that may act for 
 
 The caller also writes its own `verify_origin` (or `origin`) and `dashboard_origin` into its `with:` block, rather than taking them from what a dispatch sends.
 
+## Upgrading from 1.2.0
+
+A site moving from `1.2.0` to `1.2.1` moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.1`. Nothing else changes for a caller written from the examples.
+
+The `runner_ref` input is gone from both shared workflows, because the runner is now always the commit the workflow file was read from. A caller that still passes `runner_ref` must remove it, or GitHub refuses the call. The example callers never passed it.
+
+From `1.2.1`, a run that obtains its token from Phone Home refuses to start unless its `origin`, and its `api_origin` when that is set and differs, is https on exactly the host and port of the site Phone Home named for the run. Hosts are compared exactly, so `www.example.com` and `example.com` are different sites, while a trailing slash or a path makes no difference. A caller whose origin is the site's own URL is unaffected. A run given its own `phonehome_token` secret has no named site, so it skips this check and warns about it. `dashboard_origin` must now be https, except for `localhost` or `127.0.0.1` in local work.
+
 ## Upgrading from 1.1.0
 
-A site moving from `1.1.0` to `1.2.0` moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.0`. Nothing else in the callers changes, and no new secret, input or permission is needed.
+A site moving from `1.1.0` to `1.2.0` (or straight to `1.2.1`, following the section above as well) moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.0`. Nothing else in the callers changes, and no new secret, input or permission is needed.
 
 From `1.2.0`, a job that obtains its token from Phone Home receives two tokens from the one exchange it makes. The site token goes only to the site's plugin API, and a short-lived run token goes only to Phone Home, for reporting results, storing and reading baselines, uploading screenshots and reading or recording the remediation.
 
@@ -32,7 +40,7 @@ A caller that passes its own `phonehome_token` secret makes no exchange and so r
 
 ## Upgrading from 1.0.0
 
-A site still on `1.0.0` follows these steps and then moves straight to `1.2.0`, using `@1.2.0` wherever the steps below say `@1.1.0`.
+A site still on `1.0.0` follows these steps and then moves straight to `1.2.1`, using `@1.2.1` wherever the steps below say `@1.1.0`.
 
 
 A site moving from `1.0.0` to `1.1.0` changes the following, and nothing else.
