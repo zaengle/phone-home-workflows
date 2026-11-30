@@ -7,12 +7,12 @@ services:
     image: mcr.microsoft.com/playwright:v1.63.0-noble
     container_name: ddev-${DDEV_SITENAME}-playwright
     command: ["tail", "-f", "/dev/null"]
-    working_dir: /var/www/html/plugins/craft-phonehome/tools/site-verification
+    working_dir: /var/www/html/phone-home-workflows/tools/site-verification
     labels:
       com.ddev.site-name: ${DDEV_SITENAME}
       com.ddev.approot: $DDEV_APPROOT
     volumes:
-      - "$HOME/Projects/craft-phonehome:/var/www/html/plugins/craft-phonehome"
+      - "$HOME/Projects/phone-home-workflows:/var/www/html/phone-home-workflows"
     environment:
       # Addressed by the web container's full name, not by the `web` service alias. Every DDEV
       # project on the machine publishes `web` on the shared ddev_default network, so that alias

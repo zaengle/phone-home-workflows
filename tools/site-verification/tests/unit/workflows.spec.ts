@@ -73,8 +73,8 @@ test('the runner follows the workflow file it was released with', () => {
     expect(remediate).toContain('runner_ref=$RUNNER_REF');
     expect(remediate).not.toContain('job_workflow_sha');
     // Every checkout of the runner (prepare, deploy and pull_request) takes the pinned commit.
-    expect(remediate.match(/^\s+repository: zaengle\/craft-phonehome$/gm)?.length ?? 0).toBe(3);
-    expect(remediate.match(/^\s+repository: zaengle\/craft-phonehome\n\s+ref: \$\{\{ needs\.check\.outputs\.runner_ref \}\}$/gm)?.length ?? 0).toBe(3);
+    expect(remediate.match(/^\s+repository: zaengle\/phone-home-workflows$/gm)?.length ?? 0).toBe(3);
+    expect(remediate.match(/^\s+repository: zaengle\/phone-home-workflows\n\s+ref: \$\{\{ needs\.check\.outputs\.runner_ref \}\}$/gm)?.length ?? 0).toBe(3);
     expect(remediate.match(/^\s+runner_ref: \$\{\{ needs\.check\.outputs\.runner_ref \}\}$/gm)?.length ?? 0).toBe(2);
     expect(verification).toContain('${{ inputs.runner_ref || job.workflow_sha }}');
 });
@@ -147,7 +147,7 @@ test('every third-party action is pinned to a full commit SHA', () => {
     for (const text of [...files, examples]) {
         for (const match of text.matchAll(/^\s+(?:- )?uses: (\S+)/gm)) {
             const ref = match[1];
-            if (ref.startsWith('zaengle/craft-phonehome/') || ref.startsWith('./') || ref.startsWith('docker://')) {
+            if (ref.startsWith('zaengle/phone-home-workflows/') || ref.startsWith('./') || ref.startsWith('docker://')) {
                 continue;
             }
             expect(ref, `${ref} is not pinned to a commit SHA`).toMatch(/@[0-9a-f]{40}$/);
@@ -205,10 +205,10 @@ test('the example callers pin the shared workflows to one release tag, never a b
     // The pilot's callers named the feature branch, which has since been released and deleted. A
     // site copies these files, so what they reference is what a new site runs.
     const examples = ['remediate.yml', 'verify-on-deploy.yml'].map((name) => readFileSync(new URL(`../../examples/${name}`, import.meta.url).pathname, 'utf8'));
-    const refs = examples.flatMap((text) => [...text.matchAll(/uses: zaengle\/craft-phonehome\/\.github\/workflows\/[a-z-]+\.yml@(\S+)/g)].map((match) => match[1]));
+    const refs = examples.flatMap((text) => [...text.matchAll(/uses: zaengle\/phone-home-workflows\/\.github\/workflows\/[a-z-]+\.yml@(\S+)/g)].map((match) => match[1]));
 
     expect(refs).toHaveLength(3);
-    expect(new Set(refs)).toEqual(new Set(['1.9.0']));
+    expect(new Set(refs)).toEqual(new Set(['1.0.0']));
 });
 
 test('every step that touches composer.json or composer.lock runs inside working_directory', () => {

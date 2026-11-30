@@ -242,7 +242,7 @@ jobs:
       - name: Check out the runner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: zaengle/craft-phonehome
+          repository: zaengle/phone-home-workflows
           ref: ${{ needs.check.outputs.runner_ref }}
           path: .phonehome-runner
 
@@ -307,7 +307,7 @@ jobs:
       - name: Check out the runner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: zaengle/craft-phonehome
+          repository: zaengle/phone-home-workflows
           ref: ${{ needs.check.outputs.runner_ref }}
           path: runner
 
@@ -362,7 +362,7 @@ jobs:
       - name: Check out the runner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: zaengle/craft-phonehome
+          repository: zaengle/phone-home-workflows
           ref: ${{ needs.check.outputs.runner_ref }}
           path: runner
 

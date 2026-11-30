@@ -31,7 +31,7 @@ export interface Manifest {
 }
 
 /**
- * The plugin release this runner shipped with, read from the repository's own package.json, which
+ * The release of this repository the runner shipped with, read from its own package.json, which
  * the release process bumps. The whole repository is checked out wherever the runner runs, in CI
  * and under `ddev verify` alike. 'unknown' when it cannot be read, rather than a guess.
  */
@@ -39,7 +39,7 @@ export function runnerVersion(): string {
     try {
         const pkg = createRequire(import.meta.url)('../../../package.json') as { name?: unknown; version?: unknown };
 
-        return pkg.name === 'phonehome' && typeof pkg.version === 'string' ? pkg.version : 'unknown';
+        return pkg.name === 'phone-home-workflows' && typeof pkg.version === 'string' ? pkg.version : 'unknown';
     } catch {
         return 'unknown';
     }

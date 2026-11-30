@@ -78,8 +78,8 @@ export const asLockHash = (value: unknown): string | null => hex(value, /^[0-9a-
 /**
  * A SHA-256 of every locked package, as one `name version reference` line each, sorted.
  *
- * Must stay in step with `RevisionResolver::fingerprintLock()` in the plugin, which computes the
- * same thing from the lock file the environment is running; a shared fixture in both test suites
+ * Must stay in step with `RevisionResolver::fingerprintLock()` in zaengle/craft-phonehome, which
+ * computes the same thing from the lock file the environment is running; a shared fixture in both test suites
  * pins the result. It is not Composer's `content-hash`, which covers only composer.json and so
  * stays the same when a security update moves locked versions. The reference is the source or
  * dist commit, which is what moves when a `dev-` branch is updated under the same version string.

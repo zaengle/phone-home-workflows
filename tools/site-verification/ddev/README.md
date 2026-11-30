@@ -10,8 +10,7 @@ chmod +x <pilot-site>/.ddev/commands/host/verify
 ddev restart
 ```
 
-The compose file expects the plugin repository to be mounted at
-`/var/www/html/plugins/craft-phonehome`, which is the same mount the plugin itself is installed
-from. Adjust the host path if your checkout lives elsewhere.
+The compose file mounts a checkout of this repository from `~/Projects/phone-home-workflows` at
+`/var/www/html/phone-home-workflows`. Adjust the host path if your checkout lives elsewhere.
 
 Then `ddev verify setup`, `ddev verify capture <run-id>` and `ddev verify compare <run-id>`.

@@ -183,10 +183,10 @@ export function runConfig(): RunConfig {
     // silently start a new bundle and compare a run against itself.
     const runId = mode === 'capture' ? (process.env.PHV_RUN_ID ?? new Date().toISOString().replace(/[:.]/g, '-')) : required('PHV_RUN_ID');
 
-    // Bundles are namespaced by the site's host. The runner directory is commonly shared -- it
-    // lives in the plugin repository, which is mounted into more than one project -- so a bare run
-    // id like "local" would otherwise let one site's baseline sit where another site's run expects
-    // to find it, and a comparison across the two would look like an ordinary pass.
+    // Bundles are namespaced by the site's host. The runner directory is commonly shared -- one
+    // checkout of this repository is mounted into more than one project -- so a bare run id like
+    // "local" would otherwise let one site's baseline sit where another site's run expects to find
+    // it, and a comparison across the two would look like an ordinary pass.
     const cfAccess = cfAccessToken();
     const siteKey = new URL(origin).host.replace(/[^a-z0-9.-]/gi, '_');
 

@@ -30,7 +30,7 @@ fi
 
 CONTAINER="ddev-${DDEV_SITENAME}-playwright"
 WEB="ddev-${DDEV_SITENAME}-web"
-BUNDLE="${DDEV_APPROOT}/../craft-phonehome/tools/site-verification/runs/${WEB}/${RUN_ID}"
+BUNDLE="${DDEV_APPROOT}/../phone-home-workflows/tools/site-verification/runs/${WEB}/${RUN_ID}"
 
 # Dependencies are installed inside the container rather than on the host, so the browser, the OS
 # that renders the screenshots and the packages that drive them all come from the same image.

@@ -81,7 +81,7 @@ test.describe('lockMismatches', () => {
 
 const COMMIT = 'dca2ad2f0c6b8e1a4b3c5d7e9f0a1b2c3d4e5f60';
 
-/** The same lock and fingerprint as tests/unit/RevisionResolverTest.php in the plugin. */
+/** The same lock and fingerprint as tests/unit/RevisionResolverTest.php in zaengle/craft-phonehome. */
 const FIXTURE_LOCK = {
     'content-hash': 'a1b2',
     packages: [

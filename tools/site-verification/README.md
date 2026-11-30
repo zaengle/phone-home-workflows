@@ -4,8 +4,8 @@ A proof of concept for the inspection half of security-patch automation. The plu
 to check, this runner executes those checks before and after a change, and an operator reads the
 result. Nothing here opens a pull request, promotes a release, or decides anything.
 
-It is deliberately self-contained so it can be lifted out of this repository once it has earned a
-permanent home.
+It lives in its own repository, apart from the plugin, so that it and the workflows that run it are
+released on their own schedule.
 
 ## How a run works
 

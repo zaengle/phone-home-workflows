@@ -1,0 +1,49 @@
+name: Tests
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+  push:
+    branches:
+      - develop
+      - main
+
+jobs:
+  # The workflows other repositories call are checked by a linter and the runner's own unit tests,
+  # because the only other place a mistake in them shows up is a client's pull request.
+  workflows:
+    name: Workflows and runner
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Lint the workflows
+        # `job.workflow_sha` is a documented context that this actionlint release does not know
+        # about yet. Use a shell so the ignore pattern is passed as one argument: Docker action
+        # `with.args` does not interpret shell single quotes.
+        run: |
+          docker run --rm --volume "$PWD:/repo:ro" --workdir /repo rhysd/actionlint:1.7.7 \
+            -color -ignore 'property "workflow_sha" is not defined in object type'
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: tools/site-verification/package-lock.json
+
+      - name: Install the runner's dependencies
+        working-directory: tools/site-verification
+        run: npm ci
+
+      # The Cloudflare Access tests drive a real browser, because what they check is which hosts
+      # the browser sends the token to. Nothing else in the unit suite needs one.
+      - name: Install Chromium
+        working-directory: tools/site-verification
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the runner's unit tests
+        working-directory: tools/site-verification
+        run: npx playwright test -c playwright.unit.config.ts
