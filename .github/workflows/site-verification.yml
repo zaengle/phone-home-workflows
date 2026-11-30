@@ -32,7 +32,17 @@ on:
         type: string
         default: ''
       dashboard_origin:
-        description: 'The Phone Home instance results are reported to.'
+        description: >-
+          The Phone Home instance results are reported to. A run that obtains its site token from
+          Phone Home requests its identity token for this origin as the audience.
+        required: true
+        type: string
+      environment:
+        description: >-
+          The GitHub environment in the calling repository that may act for the site at `origin`,
+          for example `production` or `staging`. The job runs in it, so GitHub applies that
+          environment's deployment branch rules before the job starts, and the identity token the
+          job presents to Phone Home names it. Phone Home links each environment to one site.
         required: true
         type: string
       patch_id:
@@ -146,15 +156,23 @@ on:
         description: 'The same, as a phrase naming the commit or lock file hash it matched, for a caller that quotes it.'
         value: ${{ jobs.verify.outputs.deploy_confirmation }}
 
-# `id-token: write` is what lets a run prove its identity to Phone Home in place of a secret. The
-# calling workflow has to grant it too; without it the token step falls back to the secret.
-permissions:
-  contents: read
-  id-token: write
+# Nothing is granted at the top, so each job states what it holds. The calling workflow has to grant
+# at least as much, because a reusable workflow can only narrow what its caller gives it.
+permissions: {}
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # The caller's environment, so GitHub enforces its branch rules before this job starts and the
+    # identity token names it. Phone Home hands over only the token of the site that environment is
+    # linked to.
+    environment: ${{ inputs.environment }}
+    # `contents: read` to check out the runner and the lock file. `id-token: write` is what lets the
+    # run prove its identity to Phone Home in place of a stored secret; without it the token step
+    # falls back to the secret.
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       overall: ${{ steps.summary.outputs.overall }}
       summary: ${{ steps.summary.outputs.summary }}
@@ -173,6 +191,17 @@ jobs:
       image: mcr.microsoft.com/playwright:v1.63.0-noble
 
     steps:
+      # An empty name would run the job in no environment at all, so it is refused here rather than
+      # left to surface later as a refused token exchange.
+      - name: Check the environment is named
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$ENVIRONMENT" ]; then
+            echo "::error::The environment input is empty. Name the GitHub environment in this repository that may act for the site being verified, such as production or staging."
+            exit 1
+          fi
+
       - name: Check out the runner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,6 +212,9 @@ jobs:
           # its own commit through `runner_ref` instead.
           ref: ${{ inputs.runner_ref || job.workflow_sha }}
           path: runner
+          # Nothing in this job pushes, so the token is not left in the checkout for the runner's
+          # dependencies to find.
+          persist-credentials: false
 
       # The lock file of the commit the comparison is about, and nothing else of the site. It is
       # what the runner waits for the environment to report before it captures the after side, so
@@ -196,6 +228,7 @@ jobs:
           path: site
           sparse-checkout: ${{ inputs.lock_path }}
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       # The commit that lock file came from. A plugin from 1.8.3 reports the commit it is running, and
       # when it does, this is what the runner waits for it to report. Taken from the checkout's own
