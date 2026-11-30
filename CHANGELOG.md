@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.2
+
+This release hardens how `remediate.yml` treats a remediation branch that already exists, and ties the pull request to the commit the run prepared. A site moves to it by changing only the tag in its callers.
+
+### Changed
+
+- The `check` job resumes an existing remediation branch only when it is exactly what the `push` job would have made. The branch must be one commit ahead of the branch the run was dispatched on, with a single parent on that branch. The commit must change only `composer.json`, `composer.lock` and YAML under `config/project` in the working directory, as regular files, and its message must be the one the `push` job writes for the dispatch's package, version and patch. The check is `ci/check-branch.sh`, which reads only git history and runs none of the site's code.
+- A branch that fails the check is deleted with a warning naming what failed, and the change is prepared afresh. When a re-run would update an open pull request whose branch fails the check, the run stops with an error instead, so a person can review or close the pull request. A branch whose pull request was merged or closed is still deleted and prepared afresh, and a new dispatch still leaves an open pull request alone.
+- The `push` job, or the `check` job when it adopts a branch, publishes the commit the run prepared. The comparison waits for the environment to report that commit rather than the branch, and the pull request body names it.
+- The site's deploy workflow is still started on the branch, because `workflow_dispatch` and the deploy hooks sites use deploy a branch rather than a commit. The `deploy` job therefore checks that the branch still points at the prepared commit before it starts the deploy, and the `pull_request` job checks again before it opens or updates the pull request. Each stops the run with an error if the branch has moved (`ci/check-head.sh`).
+- The example callers are pinned to `1.2.2`.
+
 ## 1.2.1
 
 This release hardens the shared workflows so that a pinned release tag fixes both the code that runs and where a site token can be sent. A site moves to it by changing only the tag in its callers, unless a caller passes `runner_ref`; the "Upgrading from 1.2.0" section of the README explains that case.

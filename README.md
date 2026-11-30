@@ -13,7 +13,7 @@ The runner reads what to check from the site's [Phone Home plugin](https://githu
 A site calls the workflows from its own repository, pinned to a release tag:
 
 ```yaml
-uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.1
+uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.2
 ```
 
 Copy the callers in `tools/site-verification/examples/` to start. Always pin a release tag, never a branch or a commit.
@@ -21,6 +21,12 @@ Copy the callers in `tools/site-verification/examples/` to start. Always pin a r
 Each caller names the GitHub environment in its own repository that may act for the site, through the `environment` input. Every job that obtains a site token from Phone Home runs in that environment, so GitHub applies the environment's deployment branch rules before the job starts, and Phone Home hands the run only the token of the site that environment is linked to. Create the environments before the first run, because GitHub creates an environment a job names with no branch rules when it does not exist yet. The example callers explain how.
 
 The caller also writes its own `verify_origin` (or `origin`) and `dashboard_origin` into its `with:` block, rather than taking them from what a dispatch sends.
+
+## Upgrading from 1.2.1
+
+A site moving from `1.2.1` to `1.2.2` moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.2`. Nothing else in the callers changes.
+
+From `1.2.2`, `remediate.yml` resumes an existing remediation branch only when it is exactly what the workflow would have pushed: one commit on the branch the run was dispatched on, changing only `composer.json`, `composer.lock` and YAML under `config/project` in the working directory, with the commit message the workflow writes for that patch, package and version. Any other branch of that name is deleted and the change is prepared afresh. When a re-run would update an open pull request whose branch fails that check, the run stops with an error so a person can review the pull request. The pull request body names the commit the run prepared and verified, and the run stops before deploying or opening the pull request if the branch has moved off that commit.
 
 ## Upgrading from 1.2.0
 
