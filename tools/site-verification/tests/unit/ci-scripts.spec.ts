@@ -347,6 +347,7 @@ test.describe('open-pr.sh', () => {
 });
 
 test.describe('site-token.sh', () => {
+    const SITE = { id: 3, name: 'Staging', url: 'https://staging.example' };
     const run = (env: Record<string, string>) => spawnSync('bash', [join(ci, 'site-token.sh')], { env: { PATH: process.env.PATH ?? '', ...env }, encoding: 'utf8' });
 
     test('a token the repository already holds is used as-is', () => {
@@ -515,9 +516,46 @@ test.describe('site-token.sh', () => {
         token: 'token-from-phone-home',
         run_token: 'run-token-from-phone-home',
         run_token_expires_at: '2026-12-01T12:00:00Z',
-        site: { id: 3, name: 'Staging', url: 'https://staging.example' },
+        site: SITE,
         cloudflare_access: null,
     };
+
+    test('an answer that names no site is refused, because the runner holds the origin to it', async () => {
+        for (const args of [[], ['--json'], ['--run-token']]) {
+            for (const site of [undefined, null, {}, { url: '' }]) {
+                const result = await runTokenExchange(args, { token: 'token-from-phone-home', run_token: 'run-token-from-phone-home', site });
+
+                expect(result.status, `${args.join(' ')} ${JSON.stringify(site)}`).not.toBe(0);
+                expect(result.stdout).toBe('');
+                expect(result.stderr).toContain('without naming the site');
+            }
+        }
+    });
+
+    test('a dashboard origin that is not https is refused before any exchange or token is printed', async () => {
+        for (const dashboard of ['http://ph.example', 'ftp://ph.example', 'not a url']) {
+            for (const env of [{ PHV_TOKEN: 'secret-from-repo' }, {}]) {
+                const result = run({ ...env, PHV_DASHBOARD_ORIGIN: dashboard });
+
+                expect(result.status, dashboard).toBe(1);
+                expect(result.stdout).toBe('');
+                expect(result.stderr).toContain('is not an https URL');
+            }
+        }
+        for (const dashboard of ['https://ph.example', 'http://localhost:8080', 'http://127.0.0.1:9000']) {
+            const result = run({ PHV_TOKEN: 'secret-from-repo', PHV_DASHBOARD_ORIGIN: dashboard });
+
+            expect(result.status, dashboard).toBe(0);
+            expect(result.stdout).toBe('secret-from-repo');
+        }
+    });
+
+    test('a token the repository holds warns that the origin cannot be checked against a named site', () => {
+        const result = spawnSync('bash', [join(ci, 'site-token.sh'), '--json'], { env: { PATH: process.env.PATH ?? '', PHV_TOKEN: 'secret-from-repo' }, encoding: 'utf8' });
+
+        expect(result.status).toBe(0);
+        expect(result.stderr).toContain('cannot check that the origin it renders is that site');
+    });
 
     test('with --run-token, the exchange prints the run token alone', async () => {
         const result = await runTokenExchange(['--run-token'], ANSWER);
@@ -529,7 +567,7 @@ test.describe('site-token.sh', () => {
     });
 
     test('with --run-token, an answer that carries no run token fails and says so', async () => {
-        const result = await runTokenExchange(['--run-token'], { token: 'token-from-phone-home' });
+        const result = await runTokenExchange(['--run-token'], { token: 'token-from-phone-home', site: SITE });
 
         expect(result.status).not.toBe(0);
         expect(result.stdout).toBe('');
@@ -550,10 +588,10 @@ test.describe('site-token.sh', () => {
     });
 
     test('with --json, an answer with no run token still passes the site token through, with a warning', async () => {
-        const result = await runTokenExchange(['--json'], { token: 'token-from-phone-home' });
+        const result = await runTokenExchange(['--json'], { token: 'token-from-phone-home', site: SITE });
 
         expect(result.status, result.stderr).toBe(0);
-        expect(JSON.parse(result.stdout)).toEqual({ token: 'token-from-phone-home' });
+        expect(JSON.parse(result.stdout)).toEqual({ token: 'token-from-phone-home', site: SITE });
         expect(result.stderr).toMatch(/^::warning::/);
     });
 
@@ -566,7 +604,7 @@ test.describe('site-token.sh', () => {
 
     test('an answer with no site token fails whatever was asked for', async () => {
         for (const args of [[], ['--json'], ['--run-token']]) {
-            const result = await runTokenExchange(args, { run_token: 'run-token-from-phone-home' });
+            const result = await runTokenExchange(args, { run_token: 'run-token-from-phone-home', site: SITE });
 
             expect(result.status, args.join(' ')).not.toBe(0);
             expect(result.stdout).toBe('');
@@ -593,7 +631,7 @@ test.describe('site-token.sh', () => {
                 request.on('data', (chunk) => body += chunk).on('end', () => {
                     seen.body = body;
                     response.setHeader('Content-Type', 'application/json');
-                    response.end(JSON.stringify({ token: 'token-from-phone-home' }));
+                    response.end(JSON.stringify({ token: 'token-from-phone-home', site: SITE }));
                 });
                 return;
             }
