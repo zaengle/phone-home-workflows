@@ -2,7 +2,7 @@
 
 ## 1.2.2
 
-This release hardens how `remediate.yml` treats a remediation branch that already exists, validates the content of the files the `prepare` job hands over before the `push` job commits them, and ties the pull request to the commit the run prepared. A site moves to it by changing only the tag in its callers, unless it installs packages from a host other than GitHub or Packagist; the "Upgrading from 1.2.1" section of the README explains that case.
+This release hardens how `remediate.yml` treats a remediation branch that already exists, validates the content of the files the `prepare` job hands over before the `push` job commits them, and ties the pull request to the commit the run prepared. It also pins the Playwright image by digest, accepts only safe page ids, and reduces the remaining text from the `prepare` job to safe characters in the pull request body. A site moves to it by changing the tag in its callers and writing `deploy_workflow` literally in its `remediate.yml` caller, and by setting `package_hosts` if it installs packages from a host other than GitHub or Packagist; the "Upgrading from 1.2.1" section of the README explains both.
 
 ### Added
 
@@ -21,6 +21,10 @@ This release hardens how `remediate.yml` treats a remediation branch that alread
 - The `push` job, or the `check` job when it adopts a branch, publishes the commit the run prepared. The comparison waits for the environment to report that commit rather than the branch, and the pull request body names it.
 - The site's deploy workflow is still started on the branch, because `workflow_dispatch` and the deploy hooks sites use deploy a branch rather than a commit. The `deploy` job therefore checks that the branch still points at the prepared commit before it starts the deploy, and the `pull_request` job checks again before it opens or updates the pull request. Each stops the run with an error if the branch has moved (`ci/check-head.sh`).
 - The example callers are pinned to `1.2.2`.
+- The Playwright image in `site-verification.yml` and in the DDEV service is pinned by digest as well as by tag, so both run the same image.
+- The runner accepts only page ids of 1 to 64 letters, digits, hyphens and underscores, starting with a letter or digit, and refuses a manifest in which two pages share an id. A site whose manifest breaks either rule gets an `invalid_manifest` result naming the page. The same rule is applied to a frozen manifest before a comparison, to the manifest and snapshot file names of a baseline restored from Phone Home, which must be a page id followed by `.png` or `.txt`, and to the screenshots the runner sends to Phone Home.
+- `ci/pr-body.sh` reduces `SCOPE_REASON`, `SCHEMA_CHANGES`, `APPLY_LOCALLY`, `SCHEMA_UNKNOWN`, `SCHEMA_ERROR` and `DEPLOY_CONFIRMATION` to letters, digits, spaces and ordinary punctuation before writing them into the pull request body, and replaces any other character with `?`. Single-line values are kept on one line and cut to 400 characters, and each line of a list is cut to 200. A `SCOPE` other than `exact`, `dependencies`, `all` or empty stops the script with an error.
+- The example `remediate.yml` caller writes `deploy_workflow` literally in its `with:` block instead of passing the dispatch input through. The input stays declared, because Phone Home still sends it. The shared workflow's own `deploy_workflow` input is unchanged.
 
 ## 1.2.1
 

@@ -1,5 +1,5 @@
 import { defineConfig } from '@playwright/test';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dashboardToken, runConfig, siteAccessHeaders } from './src/config';
 import {
     bundleObjections,
@@ -11,6 +11,7 @@ import {
     isAbort,
     noBaselineAbort,
     readCaptureRecord,
+    pageIdErrors,
     readFrozenManifest,
     readIdentity,
     readPackages,
@@ -175,6 +176,18 @@ async function prepareCompare(): Promise<void> {
 
     if (record === null) {
         writeBundle(config.bundleDir, noBaselineAbort(config.bundleDir, config.runId, process.env.GITHUB_RUN_ATTEMPT));
+
+        return;
+    }
+
+    // The frozen manifest may have come from disk or from the dashboard rather than straight from
+    // the site, so its page ids are checked again before they are used in file names.
+    // A missing manifest is left to the spec, which reports it as no_baseline.
+    const frozenPages = existsSync(paths.manifest) ? (readFrozenManifest(config.bundleDir) as { pages?: unknown }).pages : [];
+    const idErrors = Array.isArray(frozenPages) ? pageIdErrors(frozenPages) : ['The frozen manifest does not list pages.'];
+
+    if (idErrors.length > 0) {
+        abort('invalid_manifest', idErrors);
 
         return;
     }

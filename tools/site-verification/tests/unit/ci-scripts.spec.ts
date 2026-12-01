@@ -232,6 +232,52 @@ test.describe('pr-body.sh on how far the update reached', () => {
     });
 });
 
+test.describe('pr-body.sh on the text the prepare job hands over', () => {
+    const MARKUP = 'a `b` <c> [d](e) | @f !g #h *i* &amp; {j} \\k';
+
+    test('single-line text keeps ordinary punctuation and reduces everything else to "?"', () => {
+        const body = prBody({
+            ...verified,
+            SCOPE: 'dependencies',
+            SCOPE_REASON: `verbb/formie 3.1.43 requires verbb/base ^3.0.17 (it said: "no"). ${MARKUP}\nnext line`,
+            SCHEMA_ERROR: `Could not install. ${MARKUP}`,
+            DEPLOY_CONFIRMATION: `the environment reported commit dca2ad2f ${MARKUP}`,
+        });
+
+        expect(body).toContain('Composer reported: verbb/formie 3.1.43 requires verbb/base ^3.0.17 (it said: "no"). a ?b? ?c? ?d?(e) ? ?f ?g ?h ?i? ?amp; ?j? ?k next line');
+        expect(body).toContain('> Could not install. a ?b? ?c? ?d?(e) ? ?f ?g ?h ?i? ?amp; ?j? ?k Check that project config');
+        expect(body).toContain('Before the comparison, the environment reported commit dca2ad2f a ?b? ?c? ?d?(e) ? ?f ?g ?h ?i? ?amp; ?j? ?k, confirming');
+    });
+
+    test('list text is reduced line by line, keeping the arrow between before and after', () => {
+        const body = prBody({
+            ...verified,
+            SCHEMA_CHANGES: 'formie 3.4.12 -> 3.4.13\n\nseo <x> -> [y]\r',
+            APPLY_LOCALLY: 'verbb/formie: m261001_000000_move_settings.php\nevil `x` @y',
+            SCHEMA_UNKNOWN: 'seomatic\nretour <b>',
+        });
+
+        expect(body).toContain('- formie 3.4.12 -> 3.4.13\n- seo ?x? -> ?y?\n\n');
+        expect(body).toContain('> - verbb/formie: m261001_000000_move_settings.php\n> - evil ?x? ?y\n');
+        expect(body).toContain('> - seomatic\n> - retour ?b?\n');
+    });
+
+    test('long text is cut rather than carried whole', () => {
+        const body = prBody({ ...verified, SCOPE: 'all', SCOPE_REASON: 'x'.repeat(1000), SCHEMA_UNKNOWN: 'y'.repeat(1000) });
+
+        expect(body).toContain(`Composer reported: ${'x'.repeat(400)}\n`);
+        expect(body).toContain(`> - ${'y'.repeat(200)}\n`);
+    });
+
+    test('a scope that is not one of the known values is refused', () => {
+        const run = spawnSync('bash', [join(ci, 'pr-body.sh')], { env: { PATH: process.env.PATH ?? '', ...verified, SCOPE: 'exact`x`' }, encoding: 'utf8' });
+
+        expect(run.status).toBe(1);
+        expect(run.stdout).toBe('');
+        expect(run.stderr).toContain('SCOPE must be exact, dependencies, all or empty.');
+    });
+});
+
 test.describe('pr-body.sh on a resumed branch', () => {
     test('a branch an earlier run pushed points at its commit rather than showing an empty list', () => {
         const body = prBody({ ...verified, MOVED: '', COUNT: '' });

@@ -399,6 +399,19 @@ test('the Playwright image matches the Playwright the runner installs', () => {
     }
 });
 
+test('the Playwright image is pinned by digest, and CI and the DDEV service use the same one', () => {
+    // A tag can be moved to different contents; a digest cannot. The two must also agree, so a
+    // local baseline and a CI baseline are rendered by the same image.
+    const compose = readFileSync(new URL('../../ddev/docker-compose.playwright.yaml', import.meta.url).pathname, 'utf8');
+    const references = [verification, compose].flatMap((text) => [...text.matchAll(/image: (mcr\.microsoft\.com\/playwright:\S+)/g)].map((match) => match[1]));
+
+    expect(references).toHaveLength(2);
+    for (const reference of references) {
+        expect(reference).toMatch(/^mcr\.microsoft\.com\/playwright:v[\d.]+-noble@sha256:[0-9a-f]{64}$/);
+    }
+    expect(new Set(references).size).toBe(1);
+});
+
 test('the example pair mints a run id Phone Home can link, unique per run', () => {
     // Phone Home reads the commit from the start of the run id; the GitHub run id keeps a push and a
     // run started by hand on the same commit apart. The first onboarded site hit both problems.
@@ -1052,4 +1065,13 @@ test.describe('adopting an existing remediation branch', () => {
         expect(result.outputs).toEqual({ has_pr: '0', existing: '0', head_sha: '' });
         expect(result.branchKept).toBe(false);
     });
+});
+
+test('the example remediation caller writes its deploy workflow literally rather than taking it from the dispatch', () => {
+    const example = readFileSync(new URL('../../examples/remediate.yml', import.meta.url).pathname, 'utf8');
+
+    // Still declared, because Phone Home sends it and GitHub refuses an undeclared input.
+    expect(example).toContain("deploy_workflow: { required: false, type: string, default: '' }");
+    expect(example).not.toContain('inputs.deploy_workflow');
+    expect(example).toMatch(/^      deploy_workflow: [\w.-]+\.ya?ml$/m);
 });
