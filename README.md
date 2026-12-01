@@ -13,7 +13,7 @@ The runner reads what to check from the site's [Phone Home plugin](https://githu
 A site calls the workflows from its own repository, pinned to a release tag:
 
 ```yaml
-uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.2
+uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.3
 ```
 
 Copy the callers in `tools/site-verification/examples/` to start. Always pin a release tag, never a branch or a commit.
@@ -24,7 +24,7 @@ The caller also writes its own `verify_origin` (or `origin`) and `dashboard_orig
 
 ## Upgrading from 1.2.1
 
-A site moving from `1.2.1` to `1.2.2` moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.2`.
+A site moving from `1.2.1` to `1.2.3` (the same code as `1.2.2`, which must not be used because its tag is annotated) moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.3`.
 
 The `remediate.yml` caller should also write `deploy_workflow` literally in its `with:` block, as the file name of the site's own deploy workflow (for example `deploy_workflow: deploy-staging.yml`), rather than passing `${{ inputs.deploy_workflow }}` through from the dispatch. Keep the `deploy_workflow` input declared under `workflow_dispatch`, because Phone Home still sends it and GitHub refuses a dispatch that carries an undeclared input, but do not use it. The example caller shows both. The deploy workflow runs only when `verify_origin` is set, so a site that sets `verify_origin: ''` is unaffected by the value.
 
