@@ -99,9 +99,9 @@ test('the runner is always the commit the workflow file was read from, and a cal
         expect(workflow).not.toContain('runner_ref');
         expect(workflow).not.toContain('RUNNER_REF');
     }
-    // Every checkout of the runner (check, prepare, deploy and pull_request, and the verification
-    // job) takes the workflow's own commit directly.
-    for (const [workflow, count] of [[remediate, 4], [verification, 1]] as const) {
+    // Every checkout of the runner (check, prepare, push, deploy and pull_request, and the
+    // verification job) takes the workflow's own commit directly.
+    for (const [workflow, count] of [[remediate, 5], [verification, 1]] as const) {
         expect(workflow.match(/^\s+repository: zaengle\/phone-home-workflows$/gm)?.length ?? 0).toBe(count);
         expect(workflow.match(/^\s+repository: zaengle\/phone-home-workflows\n\s+(?:#.*\n\s+)*ref: \$\{\{ job\.workflow_sha \}\}$/gm)?.length ?? 0).toBe(count);
     }
@@ -111,6 +111,7 @@ test('each runner checkout is followed by a check that it is the workflow\'s own
     const jobs: [string, string, string][] = [
         ['check', job('check'), 'runner'],
         ['prepare', job('prepare'), '.phonehome-runner'],
+        ['push', job('push'), '.phonehome-runner'],
         ['deploy', job('deploy'), 'runner'],
         ['pull_request', job('pull_request'), 'runner'],
         ['verify (site-verification.yml)', verificationJob(), 'runner'],
@@ -301,9 +302,9 @@ test('every step that touches composer.json or composer.lock runs inside working
     // A site that keeps its Craft application in `src/` has no Composer files at the repository
     // root, so any step left at the root would fail there or write a lock file nobody deploys.
     const steps = [...job('prepare').split(/\n {6}- /).slice(1), ...job('push').split(/\n {6}- /).slice(1)];
-    const touching = steps.filter((step) => /composer|resolve-change\.sh/.test(step) && !step.startsWith('uses: shivammathur') && !/^(?:name: .*\n\s+)?uses: /.test(step));
+    const touching = steps.filter((step) => /composer|resolve-change\.sh|check-change\.php/.test(step) && !step.startsWith('uses: shivammathur') && !/^(?:name: .*\n\s+)?uses: /.test(step));
 
-    expect(touching.map((step) => step.match(/^name: (.*)/)?.[1])).toEqual(['Resolve the change', 'Stage the changed files', 'Apply the changed files', 'Push the branch']);
+    expect(touching.map((step) => step.match(/^name: (.*)/)?.[1])).toEqual(['Resolve the change', 'Stage the changed files', 'Apply the changed files', 'Check the content of the changed files', 'Push the branch']);
 
     for (const step of touching) {
         expect(step).toContain('working-directory: ${{ inputs.working_directory }}');
@@ -536,6 +537,29 @@ test('the push job accepts only the files a remediation commits', () => {
     }
 
     expect(apply(['composer.lock']).status).toBe(1);
+});
+
+test('the push job checks the content of the changed files before it commits, and the pull request takes what moved from it', () => {
+    const steps = job('push').split(/\n {6}- /);
+    const names = steps.map((step) => step.match(/^name: (.*)/)?.[1]);
+    const content = names.indexOf('Check the content of the changed files');
+
+    expect(content).toBe(names.indexOf('Apply the changed files') + 1);
+    expect(content).toBe(names.indexOf('Push the branch') - 1);
+    expect(steps[content]).toContain('id: content');
+    expect(steps[content]).toContain('PACKAGE_HOSTS: ${{ inputs.package_hosts }}');
+    expect(steps[content]).toContain('PROJECT_CONFIG_FILES: ${{ steps.apply.outputs.project_config_files }}');
+    expect(steps[content]).toContain('php "$GITHUB_WORKSPACE/.phonehome-runner/tools/site-verification/ci/check-change.php"');
+    // Run with no shell options that would let it fail quietly; a failure stops the job before the push.
+    expect(steps[content]).not.toContain('continue-on-error');
+    expect(job('push')).toContain('moved: ${{ steps.content.outputs.moved }}');
+    expect(job('push')).toContain('count: ${{ steps.content.outputs.count }}');
+
+    expect(job('pull_request')).toContain('MOVED: ${{ needs.push.outputs.moved }}');
+    expect(job('pull_request')).toContain('COUNT: ${{ needs.push.outputs.count }}');
+    expect(remediate).not.toContain('needs.prepare.outputs.moved');
+    expect(remediate).not.toContain('needs.prepare.outputs.count');
+    expect(remediate).toMatch(/\n {6}package_hosts:\n(?: {8}.*\n)*? {8}default: 'api\.github\.com github\.com codeload\.github\.com repo\.packagist\.org packagist\.org'\n/);
 });
 
 test('a dispatch is refused unless the branch names its own patch and site', () => {

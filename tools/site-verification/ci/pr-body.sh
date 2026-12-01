@@ -13,7 +13,8 @@
 #                          could not be fetched.
 #   ORIGIN                 The environment the change was verified against. Empty means the site
 #                          has none and the pull request was opened without verification.
-#   MOVED, COUNT           What Composer moved, one "name before -> after" per line, and how many.
+#   MOVED, COUNT           What moved, as the push job recomputed it from the two lock files, one
+#                          "name before -> after" per line, and how many.
 #   SCOPE, SCOPE_REASON    How far the update had to widen (exact, dependencies or all) and the
 #                          conflict that made it widen. Empty when this run did not resolve the change.
 #   SCHEMA_CHANGES         Schema versions brought into step in project config, one per line.

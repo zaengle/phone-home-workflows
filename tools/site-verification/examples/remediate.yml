@@ -100,6 +100,10 @@ jobs:
       # Where composer.json and composer.lock live. Change it to the subdirectory, such as 'src',
       # when this site keeps its Craft application there rather than at the repository root.
       working_directory: '.'
+      # The hosts an added or changed package in composer.lock may be downloaded from, over https.
+      # Leave it out to use the defaults. A site that installs packages from another host, such as
+      # a private Composer repository, uncomments it and adds that host to the defaults.
+      # package_hosts: 'api.github.com github.com codeload.github.com repo.packagist.org packagist.org'
     secrets:
       composer_auth: ${{ secrets.COMPOSER_AUTH }}
       basic_auth_user: ${{ secrets.STAGING_BASIC_AUTH_USER }}
