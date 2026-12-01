@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.4
+
+This release lets a site keep its HTTP basic credentials in Phone Home instead of in its repository. A site moves to it by changing the tag in its callers, and may then delete its `STAGING_BASIC_AUTH_*` secrets; the "Upgrading from 1.2.3" section of the README explains how.
+
+### Added
+
+- `site-verification.yml` reads the `basic_auth` field of the token exchange answer. When Phone Home holds both a username and a password for the site, the workflow masks each of them, and the Authorization header they make, before anything else is done with them, and publishes them to the runner as `PHV_BASIC_AUTH_USER` and `PHV_BASIC_AUTH_PASS`. A value that contains a line break or a NUL character, or is longer than 1024 characters, stops the run with an error that names the field and never the value. An answer with neither, or only one, of the two publishes nothing.
+
+### Changed
+
+- The runner step now takes `PHV_BASIC_AUTH_USER` and `PHV_BASIC_AUTH_PASS` from the `basic_auth_user` and `basic_auth_password` secrets when they are set, and otherwise from the exchange, as it already does for the Cloudflare Access pair. A repository that keeps its secrets sees no change.
+- `remediate.yml` passes the same secrets to both halves of its verification as before, so a remediation picks up the credentials from Phone Home through the nested `site-verification.yml` with no change of its own.
+- The example callers and the README are pinned to `1.2.4`.
+
+## 1.2.3
+
+This release is the same code as 1.2.2, tagged as a plain tag. The 1.2.2 tag is an annotated tag, and GitHub reports an annotated tag's own object id as `job.workflow_sha` while the runner checkout resolves to the commit, so every run that calls 1.2.2 stops at the check that the runner is the workflow's own commit. A site moves from 1.2.1 by following the "Upgrading from 1.2.1" section with `1.2.3` in place of `1.2.2`, and a site on 1.2.2 changes only the tag in its callers.
+
 ## 1.2.2
 
 This release hardens how `remediate.yml` treats a remediation branch that already exists, validates the content of the files the `prepare` job hands over before the `push` job commits them, and ties the pull request to the commit the run prepared. It also pins the Playwright image by digest, accepts only safe page ids, and reduces the remaining text from the `prepare` job to safe characters in the pull request body. A site moves to it by changing the tag in its callers and writing `deploy_workflow` literally in its `remediate.yml` caller, and by setting `package_hosts` if it installs packages from a host other than GitHub or Packagist; the "Upgrading from 1.2.1" section of the README explains both.

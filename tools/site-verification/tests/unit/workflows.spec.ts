@@ -295,7 +295,7 @@ test('the example callers pin the shared workflows to one release tag, never a b
     const refs = examples.flatMap((text) => [...text.matchAll(/uses: zaengle\/phone-home-workflows\/\.github\/workflows\/[a-z-]+\.yml@(\S+)/g)].map((match) => match[1]));
 
     expect(refs).toHaveLength(3);
-    expect(new Set(refs)).toEqual(new Set(['1.2.2']));
+    expect(new Set(refs)).toEqual(new Set(['1.2.4']));
 });
 
 test('every step that touches composer.json or composer.lock runs inside working_directory', () => {
@@ -753,6 +753,117 @@ test('the verification job masks and publishes both tokens from its one exchange
     const badSite = obtain(JSON.stringify({ token: 'site-token', site: { url: 'https://staging.example\nPHV_X=1' } }));
     expect(badSite.status).not.toBe(0);
     expect(badSite.env).not.toContain('PHV_SITE_URL');
+});
+
+test.describe('the basic-auth credentials Phone Home hands a verification run', () => {
+    const script = stepScript(verificationJob(), 'Obtain the site token');
+
+    /** Runs the step against an answer, read from a file so a value may hold any character. */
+    const obtain = (answer: unknown) => {
+        const temp = mkdtempSync(join(tmpdir(), 'phv-basic-'));
+        spawnSync('mkdir', ['-p', join(temp, 'ci')]);
+        writeFileSync(join(temp, 'answer.json'), JSON.stringify(answer));
+        writeFileSync(join(temp, 'ci', 'site-token.sh'), `cat '${join(temp, 'answer.json')}'\n`);
+        const env = join(temp, 'env');
+        writeFileSync(env, '');
+        const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], { cwd: temp, env: { PATH: process.env.PATH ?? '', GITHUB_ENV: env }, encoding: 'utf8' });
+
+        return { status: run.status, stdout: run.stdout, stderr: run.stderr, env: readFileSync(env, 'utf8') };
+    };
+
+    /** What a line of output says once the runner has applied its masks. */
+    const masked = (stdout: string) => {
+        const masks = [...stdout.matchAll(/^::add-mask::(.*)$/gm)]
+            .map((match) => match[1].replace(/%0D/g, '\r').replace(/%0A/g, '\n').replace(/%25/g, '%'))
+            .sort((a, b) => b.length - a.length);
+
+        return stdout.split('\n').filter((line) => !line.startsWith('::add-mask::')).map((line) => masks.reduce((text, mask) => text.split(mask).join('***'), line)).join('\n');
+    };
+
+    const site = { token: 'site-token', run_token: 'run-token', site: { url: 'https://staging.example/' } };
+
+    test('are masked and published when Phone Home holds both', () => {
+        // A password may hold any printable character, including the ones the runner unescapes in
+        // a workflow command, so each is escaped before it is masked.
+        const password = `p@ss "w0rd" %0A %25 \`$(x)\` ';|&<>`;
+        const result = obtain({ ...site, basic_auth: { username: 'staging-user', password } });
+        expect(result.status, result.stderr).toBe(0);
+
+        const masks = [...result.stdout.matchAll(/^::add-mask::(.*)$/gm)].map((match) => match[1]);
+        expect(masks).toContain('staging-user');
+        expect(masks).toContain(password.replace(/%/g, '%25'));
+        expect(masks).toContain(Buffer.from(`staging-user:${password}`).toString('base64'));
+        // Masked before anything else is printed.
+        expect(result.stdout.indexOf('::add-mask::staging-user')).toBe(0);
+
+        const blocks = envBlocks(result.env);
+        expect(blocks.PHV_BASIC_AUTH_USER).toBe('staging-user');
+        expect(blocks.PHV_BASIC_AUTH_PASS).toBe(password);
+        expect(blocks.PHV_TOKEN).toBe('site-token');
+        const delimiters = [...result.env.matchAll(/^[A-Z_]+<<(\S+)$/gm)].map((match) => match[1]);
+        expect(new Set(delimiters).size).toBe(delimiters.length);
+
+        expect(result.stdout).toContain('Phone Home handed this run the basic-auth credentials the site holds.');
+        const shown = masked(result.stdout);
+        expect(shown).not.toContain('staging-user');
+        expect(shown).not.toContain(password);
+    });
+
+    test('are not published when Phone Home holds none', () => {
+        for (const answer of [site, { ...site, basic_auth: null }, { ...site, basic_auth: {} }, { ...site, basic_auth: { username: '', password: '' } }]) {
+            const result = obtain(answer);
+            expect(result.status, result.stderr).toBe(0);
+            expect(result.env).not.toContain('PHV_BASIC_AUTH');
+            expect(result.stdout).not.toContain('basic-auth');
+        }
+    });
+
+    test('are not published when Phone Home holds only one of the pair, though what it sent is still masked', () => {
+        for (const basic_auth of [{ username: 'staging-user' }, { password: 'secret-pass' }, { username: 'staging-user', password: '' }, { username: '', password: 'secret-pass' }, { username: 'staging-user', password: 42 }]) {
+            const result = obtain({ ...site, basic_auth });
+            expect(result.status, result.stderr).toBe(0);
+            expect(result.env).not.toContain('PHV_BASIC_AUTH');
+            expect(result.stdout).not.toContain('handed this run the basic-auth');
+            const sent = Object.values(basic_auth).find((value) => typeof value === 'string' && value !== '') as string;
+            expect(result.stdout).toContain(`::add-mask::${sent}`);
+        }
+    });
+
+    test('stop the run, without printing them, when a value spans lines, holds a NUL or is too long', () => {
+        for (const [field, basic_auth] of [
+            ['password', { username: 'staging-user', password: 'secret\nPHV_ORIGIN=https://elsewhere.example' }],
+            ['password', { username: 'staging-user', password: 'secret\rq7Zk' }],
+            ['username', { username: 'stg\nuX9w', password: 'secret-pass' }],
+            ['password', { username: 'staging-user', password: 'secret\u0000q7Zk' }],
+            ['password', { username: 'staging-user', password: 'x'.repeat(1025) }],
+        ] as const) {
+            const result = obtain({ ...site, basic_auth });
+            expect(result.status, JSON.stringify(basic_auth)).not.toBe(0);
+            expect(result.stdout).toContain(`::error::Phone Home answered with a basic-auth ${field} `);
+            expect(result.env).not.toContain('PHV_BASIC_AUTH');
+            expect(result.env).not.toContain('elsewhere');
+            // Every part of the refused value was masked, and none of it is printed elsewhere.
+            const shown = masked(result.stdout);
+            for (const part of `${basic_auth.username}\n${basic_auth.password}`.split(/[\r\n\u0000]/)) {
+                expect(shown).not.toContain(part);
+            }
+        }
+    });
+
+    test('lose to the repository\'s own secrets, which the runner step reads first', () => {
+        const runner = code(verificationJob());
+        expect(runner).toContain('PHV_BASIC_AUTH_USER: ${{ secrets.basic_auth_user || env.PHV_BASIC_AUTH_USER }}');
+        expect(runner).toContain('PHV_BASIC_AUTH_PASS: ${{ secrets.basic_auth_password || env.PHV_BASIC_AUTH_PASS }}');
+        expect(runner).not.toMatch(/PHV_BASIC_AUTH_(?:USER|PASS): \$\{\{ secrets\.basic_auth_[a-z]+ \}\}/);
+    });
+
+    test('reach a remediation through the nested verification, which both halves call with the secrets', () => {
+        for (const half of ['baseline', 'verify']) {
+            expect(job(half)).toContain('uses: ./.github/workflows/site-verification.yml');
+            expect(job(half)).toContain('basic_auth_user: ${{ secrets.basic_auth_user }}');
+            expect(job(half)).toContain('basic_auth_password: ${{ secrets.basic_auth_password }}');
+        }
+    });
 });
 
 /** The variables a step wrote to GITHUB_ENV in heredoc form, by name. */
