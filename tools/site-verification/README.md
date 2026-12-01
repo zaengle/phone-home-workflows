@@ -214,6 +214,14 @@ and `PHV_BASIC_AUTH_PASS`. These credentials cover the browser and the plugin AP
 same origin. A separate `PHV_API_ORIGIN` receives only the Phone Home token. Without credentials a
 protected API makes the run inconclusive, and protected pages cannot be verified.
 
+In the shared workflows they are the `basic_auth_user` and `basic_auth_password` secrets. From 1.2.4
+a site that is linked in Phone Home can keep the credentials there instead, and Phone Home answers
+`ci/site-token.sh --json` with them under `basic_auth` when it holds both the username and the
+password. The shared workflow masks each value, refuses one that contains a line break or a NUL
+character or is longer than 1024 characters, and sets the two variables from them. When the
+repository passes the `basic_auth_user` and `basic_auth_password` secrets, they win over the
+exchange. Either way the runner sends the credentials to the site's own origin only.
+
 If Cloudflare Access sits in front of the environment, create a service token in Cloudflare Zero
 Trust, allow it on the environment's Access application with a Service Auth policy, and set
 `PHV_CF_ACCESS_CLIENT_ID` and `PHV_CF_ACCESS_CLIENT_SECRET`. In the shared workflows they are the

@@ -155,6 +155,36 @@ for (const separateApi of [false, true]) {
     });
 }
 
+test.describe('basic auth handed over by Phone Home', () => {
+    // From 1.2.4 the shared workflow sets PHV_BASIC_AUTH_USER and PHV_BASIC_AUTH_PASS from the
+    // token exchange when the repository holds no secrets for them. The runner reads the same two
+    // variables either way, so these hold whichever source set them. A password from Phone Home may
+    // hold any printable character.
+    const env = { PHV_BASIC_AUTH_USER: 'staging-user', PHV_BASIC_AUTH_PASS: 'p@ss:w0rd "%0A" ;&' };
+    const header = `Basic ${Buffer.from(`${env.PHV_BASIC_AUTH_USER}:${env.PHV_BASIC_AUTH_PASS}`).toString('base64')}`;
+
+    test('is sent to the plugin API on the site\'s own origin, and never to the Phone Home dashboard', async () => {
+        const result = await loadCaptureConfig({ separateApi: false, env });
+
+        expect(result.api).toHaveLength(1);
+        expect(result.api[0].authorization).toBe(header);
+        expect(result.dashboard).not.toHaveLength(0);
+        for (const headers of result.dashboard) {
+            expect(headers.authorization).toBeUndefined();
+        }
+    });
+
+    test('is withheld from a separate API origin and from the dashboard', async () => {
+        const result = await loadCaptureConfig({ separateApi: true, env });
+
+        expect(result.api).toHaveLength(1);
+        expect(result.api[0].authorization).toBeUndefined();
+        for (const headers of result.dashboard) {
+            expect(headers.authorization).toBeUndefined();
+        }
+    });
+});
+
 test.describe('the run token', () => {
     test('is what Phone Home is sent when the run holds one, and the site token is used otherwise', () => {
         expect(dashboardToken({ token: 'site-token', runToken: 'run-token' })).toBe('run-token');

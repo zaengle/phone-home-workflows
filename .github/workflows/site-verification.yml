@@ -112,7 +112,10 @@ on:
           accepting there once it requires run tokens.
         required: false
       basic_auth_user:
-        description: 'HTTP basic username, if the environment sits behind one.'
+        description: >-
+          HTTP basic username, if the environment sits behind one. Optional from 1.2.4: a run that
+          proves its identity is handed the credentials Phone Home holds for the site. When set,
+          this secret and basic_auth_password win over that pair. Sent to the site's own origin only.
         required: false
       basic_auth_password:
         required: false
@@ -274,6 +277,10 @@ jobs:
       # holds one, so a site behind Access needs no copy of it in this repository. It is masked and
       # published the same way. A pair the repository holds as secrets wins over it in the next
       # step, as the repository's own site token does here.
+      #
+      # The same goes for the site's basic-auth credentials, under `basic_auth`. Those are masked and
+      # checked on their own path, because a password need not look like a token, and they are
+      # handed over only when Phone Home holds both the username and the password.
       - name: Obtain the site token
         working-directory: runner/tools/site-verification
         env:
@@ -287,6 +294,46 @@ jobs:
               const answer = JSON.parse(body);
               const fs = require("fs");
               const crypto = require("crypto");
+              // The basic-auth credentials of the site, when Phone Home holds both. A password may hold any
+              // printable character, so these are not held to the token shape below. Each value is
+              // masked before anything else is done with it. The runner unescapes %25, %0D and %0A in
+              // a command, so a value is escaped the same way first, or a value holding a literal
+              // "%0A" would be masked as something else. A NUL cannot be escaped, so the parts either
+              // side of one are masked instead. The runner masks the common encodings of each value
+              // itself; the Authorization header the pair makes is masked here as well, since that
+              // encodes both values together.
+              const escapeCommand = (text) => text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+              const mask = (value) => {
+                for (const part of value.split("\u0000")) {
+                  if (part.trim() !== "") {
+                    console.log("::add-mask::" + escapeCommand(part));
+                  }
+                }
+              };
+              const basic = answer.basic_auth || {};
+              const credentials = [["PHV_BASIC_AUTH_USER", "username", basic.username], ["PHV_BASIC_AUTH_PASS", "password", basic.password]];
+              for (const [, , value] of credentials) {
+                if (typeof value === "string" && value !== "") {
+                  mask(value);
+                }
+              }
+              // Both halves or nothing: one alone cannot get a request past the prompt.
+              const handBasicAuth = credentials.every(([, , value]) => typeof value === "string" && value !== "");
+              if (handBasicAuth) {
+                for (const [, field, value] of credentials) {
+                  // A line break in a value could end its block in GITHUB_ENV early, and no real
+                  // credential is longer than this. The value itself is never printed.
+                  if (/[\r\n\u0000]/.test(value)) {
+                    console.log("::error::Phone Home answered with a basic-auth " + field + " that contains a line break or a NUL character, so the run stops.");
+                    process.exit(1);
+                  }
+                  if (value.length > 1024) {
+                    console.log("::error::Phone Home answered with a basic-auth " + field + " longer than 1024 characters, so the run stops.");
+                    process.exit(1);
+                  }
+                }
+                mask(Buffer.from(basic.username + ":" + basic.password).toString("base64"));
+              }
               // A value that is not plainly a token is refused before it can reach GITHUB_ENV, where
               // a line break in it could set a variable of its own.
               const TOKEN = /^[A-Za-z0-9._~+\/=-]+$/;
@@ -327,6 +374,12 @@ jobs:
                 publish("PHV_CF_ACCESS_CLIENT_SECRET", access.client_secret);
                 console.log("Phone Home handed this run the Cloudflare Access service token the site holds.");
               }
+              if (handBasicAuth) {
+                for (const [name, , value] of credentials) {
+                  write(name, value);
+                }
+                console.log("Phone Home handed this run the basic-auth credentials the site holds.");
+              }
             });
           '
 
@@ -349,10 +402,11 @@ jobs:
           PHV_EXPECT_LOCK_REF: ${{ inputs.lock_ref || github.sha }}
           PHV_EXPECT_COMMIT: ${{ steps.commit.outputs.sha }}
           PHV_DEPLOY_TIMEOUT: ${{ inputs.deploy_timeout }}
-          PHV_BASIC_AUTH_USER: ${{ secrets.basic_auth_user }}
-          PHV_BASIC_AUTH_PASS: ${{ secrets.basic_auth_password }}
           # The repository's own secrets when it holds them, else the pair Phone Home handed the
-          # run with the site token, else nothing.
+          # run with the site token, else nothing. The runner sends both pairs to the site's own
+          # origin only.
+          PHV_BASIC_AUTH_USER: ${{ secrets.basic_auth_user || env.PHV_BASIC_AUTH_USER }}
+          PHV_BASIC_AUTH_PASS: ${{ secrets.basic_auth_password || env.PHV_BASIC_AUTH_PASS }}
           PHV_CF_ACCESS_CLIENT_ID: ${{ secrets.cf_access_client_id || env.PHV_CF_ACCESS_CLIENT_ID }}
           PHV_CF_ACCESS_CLIENT_SECRET: ${{ secrets.cf_access_client_secret || env.PHV_CF_ACCESS_CLIENT_SECRET }}
         run: |

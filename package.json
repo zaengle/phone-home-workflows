@@ -1,6 +1,6 @@
 {
   "name": "phone-home-workflows",
-  "version": "1.2.2",
+  "version": "1.2.4",
   "private": true,
   "description": "The reusable workflows and site verification runner that Phone Home sites call from GitHub Actions"
 }
