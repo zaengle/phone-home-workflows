@@ -51,6 +51,7 @@ set -euo pipefail
 # the same way check-change.php reduces the moved list: any character outside the set becomes "?".
 # The set keeps ordinary sentence punctuation and the characters of package names and version
 # constraints, and leaves out every character Markdown or GitHub gives a meaning to in running text.
+# The trailing "-" is literal only while it ends the set, so anything added to the set goes in front.
 SAFE_CHARS="A-Za-z0-9 .,:;()'\"/_+=~^%-"
 
 # One line of text: line breaks and tabs become spaces, then the text is reduced and cut to 400.
@@ -66,7 +67,7 @@ safe_list() {
         line="${line//$'\r'/}"
         [ -n "$line" ] || continue
         line="${line// -> /$arrow}"
-        line="$(printf '%s' "$line" | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -c "${SAFE_CHARS}${arrow}" '?' | LC_ALL=C cut -c1-200)"
+        line="$(printf '%s' "$line" | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -c "${arrow}${SAFE_CHARS}" '?' | LC_ALL=C cut -c1-200)"
         printf '%s\n' "${line//$arrow/ -> }"
     done
 }
