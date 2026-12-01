@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3
+
+This release is the same code as 1.2.2, tagged as a plain tag. The 1.2.2 tag is an annotated tag, and GitHub reports an annotated tag's own object id as `job.workflow_sha` while the runner checkout resolves to the commit, so every run that calls 1.2.2 stops at the check that the runner is the workflow's own commit. A site moves from 1.2.1 by following the "Upgrading from 1.2.1" section with `1.2.3` in place of `1.2.2`, and a site on 1.2.2 changes only the tag in its callers.
+
 ## 1.2.2
 
 This release hardens how `remediate.yml` treats a remediation branch that already exists, validates the content of the files the `prepare` job hands over before the `push` job commits them, and ties the pull request to the commit the run prepared. It also pins the Playwright image by digest, accepts only safe page ids, and reduces the remaining text from the `prepare` job to safe characters in the pull request body. A site moves to it by changing the tag in its callers and writing `deploy_workflow` literally in its `remediate.yml` caller, and by setting `package_hosts` if it installs packages from a host other than GitHub or Packagist; the "Upgrading from 1.2.1" section of the README explains both.
