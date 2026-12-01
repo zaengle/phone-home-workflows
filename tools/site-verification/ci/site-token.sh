@@ -24,10 +24,13 @@
 #
 # With `--json`, prints Phone Home's whole answer instead of the token alone: the site token, the
 # run token and when it expires, the site, and under `cloudflare_access` the Cloudflare Access
-# service token the site holds, or null. A site behind Access keeps that token in Phone Home for the
-# same reason it keeps the site token, so a run that proves who it is gets both and the client
-# repository holds neither. When the caller already holds a token there is no exchange, and the
-# answer carries that token alone.
+# service token the site holds (`client_id` and `client_secret`), or null. A site behind Access keeps
+# that token in Phone Home for the same reason it keeps the site token, so a run that proves who it
+# is gets both and the client repository holds neither. From 1.2.4 the answer also carries, under
+# `basic_auth`, the site's HTTP basic credentials (`username` and `password`) when Phone Home holds
+# both, or null. The verification workflow masks them and passes them to the runner only when the
+# repository holds no basic-auth secrets of its own. When the caller already holds a token there is
+# no exchange, and the answer carries that token alone.
 #
 # Phone Home answers the exchange with two tokens. `token` is the long-lived site token, which the
 # site's plugin API accepts. `run_token` is a short-lived token that Phone Home accepts for this

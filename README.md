@@ -13,7 +13,7 @@ The runner reads what to check from the site's [Phone Home plugin](https://githu
 A site calls the workflows from its own repository, pinned to a release tag:
 
 ```yaml
-uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.3
+uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.4
 ```
 
 Copy the callers in `tools/site-verification/examples/` to start. Always pin a release tag, never a branch or a commit.
@@ -21,6 +21,12 @@ Copy the callers in `tools/site-verification/examples/` to start. Always pin a r
 Each caller names the GitHub environment in its own repository that may act for the site, through the `environment` input. Every job that obtains a site token from Phone Home runs in that environment, so GitHub applies the environment's deployment branch rules before the job starts, and Phone Home hands the run only the token of the site that environment is linked to. Create the environments before the first run, because GitHub creates an environment a job names with no branch rules when it does not exist yet. The example callers explain how.
 
 The caller also writes its own `verify_origin` (or `origin`) and `dashboard_origin` into its `with:` block, rather than taking them from what a dispatch sends.
+
+## Upgrading from 1.2.3
+
+A site moving from `1.2.3` to `1.2.4` moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.4`. Nothing else in the callers has to change.
+
+From `1.2.4`, a run that proves its identity to Phone Home is handed the site's HTTP basic credentials along with the site token, when Phone Home holds both the username and the password for the site. The shared workflow masks them and passes them to the runner, which sends them to the site's own origin only, as before. A site whose credentials are kept in Phone Home may therefore delete its `STAGING_BASIC_AUTH_USER` and `STAGING_BASIC_AUTH_PASSWORD` repository secrets once its callers are on `1.2.4`. The callers can keep passing `basic_auth_user` and `basic_auth_password`, because an unset secret passes an empty value and the run then uses the pair from Phone Home. A repository that keeps the secrets still overrides Phone Home: each of `basic_auth_user` and `basic_auth_password` that is set wins over the matching value from the exchange, so a site that keeps them should keep both. A run given its own `phonehome_token` secret makes no exchange, so it still needs the basic-auth secrets.
 
 ## Upgrading from 1.2.1
 

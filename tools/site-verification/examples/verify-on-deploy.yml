@@ -20,8 +20,10 @@
 #     PHONEHOME_TOKEN secret instead and pass it as phonehome_token, but such a run gets no run
 #     token and will stop working once Phone Home requires one, so prefer linking the repository.
 #   * Secrets STAGING_BASIC_AUTH_USER / _PASSWORD — only if the environment sits behind an auth
-#     prompt, which staging commonly does. Without them the runner photographs the prompt and
-#     reports a missing required element on every page.
+#     prompt, which staging commonly does, and the credentials are not kept on the site in Phone
+#     Home, which from 1.2.4 hands them to the run with the site token. Secrets the repository does
+#     hold win over the ones Phone Home hands over. Without either the runner photographs the
+#     prompt and reports a missing required element on every page.
 #   * Secrets CF_ACCESS_CLIENT_ID / _SECRET — only if Cloudflare Access sits in front of the
 #     environment and the token is not kept on the site in Phone Home, which hands it to the run
 #     with the site token. Create a service token in Cloudflare Zero Trust and allow it with a
@@ -103,7 +105,7 @@ jobs:
     needs: pair
     # A release tag, never a branch: the runner follows this file's commit, so this is the one thing
     # to pin. Use the same tag here and in `verify`, and the same one the site's remediate.yml uses.
-    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.2.3
+    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.2.4
     with:
       mode: capture
       run_id: ${{ needs.pair.outputs.run_id }}
@@ -125,7 +127,7 @@ jobs:
 
   verify:
     needs: [pair, deploy]
-    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.2.3 # the same tag as `baseline`
+    uses: zaengle/phone-home-workflows/.github/workflows/site-verification.yml@1.2.4 # the same tag as `baseline`
     with:
       mode: compare
       # The lock file the comparison waits for the environment to report. Change it to
