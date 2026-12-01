@@ -2,9 +2,19 @@
 
 ## 1.2.2
 
-This release hardens how `remediate.yml` treats a remediation branch that already exists, and ties the pull request to the commit the run prepared. A site moves to it by changing only the tag in its callers.
+This release hardens how `remediate.yml` treats a remediation branch that already exists, validates the content of the files the `prepare` job hands over before the `push` job commits them, and ties the pull request to the commit the run prepared. A site moves to it by changing only the tag in its callers, unless it installs packages from a host other than GitHub or Packagist; the "Upgrading from 1.2.1" section of the README explains that case.
+
+### Added
+
+- `remediate.yml` accepts a `package_hosts` input, which lists the hosts an added or changed package in `composer.lock` may be downloaded from. It defaults to `api.github.com github.com codeload.github.com repo.packagist.org packagist.org`.
 
 ### Changed
+
+- The `push` job now validates the content of the files the `prepare` job hands over, against the base branch, before it commits anything. The check is `ci/check-change.php`, which reads the files as data and runs none of the site's code. A failed rule stops the run with an error naming the rule and the file or package, and nothing is committed or pushed.
+  - `composer.json` may differ from the base branch only in the constraint for the dispatched package, under `require` or `require-dev` where the base lists it.
+  - Every package in `composer.lock` that is added or changed must have its dist and source URLs on https and on a host in `package_hosts`. The dispatched package must end at the dispatched version, and the lock's `content-hash` must be the one Composer computes for the new `composer.json`.
+  - A project config file must already exist on the base branch, and only its `system.schemaVersion` and `plugins.<handle>.schemaVersion` lines may change.
+- The "What moved" list in the pull request body is now recomputed by the `push` job from the base and new `composer.lock`, rather than taken from the `prepare` job. It covers dev packages and lists removed packages, and any character outside a package name or version is replaced with `?`. The `prepare` job no longer publishes `moved` or `count`.
 
 - The `check` job resumes an existing remediation branch only when it is exactly what the `push` job would have made. The branch must be one commit ahead of the branch the run was dispatched on, with a single parent on that branch. The commit must change only `composer.json`, `composer.lock` and YAML under `config/project` in the working directory, as regular files, and its message must be the one the `push` job writes for the dispatch's package, version and patch. The check is `ci/check-branch.sh`, which reads only git history and runs none of the site's code.
 - A branch that fails the check is deleted with a warning naming what failed, and the change is prepared afresh. When a re-run would update an open pull request whose branch fails the check, the run stops with an error instead, so a person can review or close the pull request. A branch whose pull request was merged or closed is still deleted and prepared afresh, and a new dispatch still leaves an open pull request alone.

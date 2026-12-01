@@ -158,8 +158,15 @@ Each job in the shared workflows holds only the permissions it needs, and nothin
 the top level. In `remediate.yml` the `prepare` job, which runs Composer and so runs whatever code
 the site's Composer plugins carry, can only read the repository and keeps no token in its
 checkouts. It hands `composer.json`, `composer.lock` and any project config files it changed to the
-`push` job as an artifact. `push` runs no Composer, accepts only those files from the artifact, and
-is the only job that commits and pushes. A remediation branch must be named
+`push` job as an artifact. `push` runs no Composer, accepts only those files from the artifact,
+validates their content against the base branch with `ci/check-change.php`, and is the only job
+that commits and pushes. `composer.json` may change only the dispatched package's constraint. Every
+package `composer.lock` adds or changes must download over https from a host in `package_hosts`,
+the package must end at the dispatched version, and the lock's `content-hash` must be the one
+Composer computes for the new `composer.json`. A project config file must already exist, and only
+its `system.schemaVersion` and `plugins.<handle>.schemaVersion` lines may change. A failed rule
+stops the run before anything is committed. The "What moved" list in the pull request is recomputed
+by `push` from the two lock files rather than taken from `prepare`. A remediation branch must be named
 `security/patch-<patch_id>-site-<site_id>` for the dispatch's own patch and site, or the first job
 stops the run before anything is changed.
 
