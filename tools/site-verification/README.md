@@ -158,8 +158,15 @@ Each job in the shared workflows holds only the permissions it needs, and nothin
 the top level. In `remediate.yml` the `prepare` job, which runs Composer and so runs whatever code
 the site's Composer plugins carry, can only read the repository and keeps no token in its
 checkouts. It hands `composer.json`, `composer.lock` and any project config files it changed to the
-`push` job as an artifact. `push` runs no Composer, accepts only those files from the artifact, and
-is the only job that commits and pushes. A remediation branch must be named
+`push` job as an artifact. `push` runs no Composer, accepts only those files from the artifact,
+validates their content against the base branch with `ci/check-change.php`, and is the only job
+that commits and pushes. `composer.json` may change only the dispatched package's constraint. Every
+package `composer.lock` adds or changes must download over https from a host in `package_hosts`,
+the package must end at the dispatched version, and the lock's `content-hash` must be the one
+Composer computes for the new `composer.json`. A project config file must already exist, and only
+its `system.schemaVersion` and `plugins.<handle>.schemaVersion` lines may change. A failed rule
+stops the run before anything is committed. The "What moved" list in the pull request is recomputed
+by `push` from the two lock files rather than taken from `prepare`. A remediation branch must be named
 `security/patch-<patch_id>-site-<site_id>` for the dispatch's own patch and site, or the first job
 stops the run before anything is changed.
 
@@ -242,6 +249,22 @@ decide that a push is a remediation, and pass the package and version to the com
 `expect_package` and `expect_version`. Changing any of these three strings would quietly turn that
 off for every such site, so a change to them is a breaking change and is called out in the
 changelog. Their formats are pinned by tests.
+
+## Resuming a remediation branch
+
+A run that finds its remediation branch already there resumes it only when the branch is exactly
+what the `push` job would have pushed: one commit ahead of the branch the run was dispatched on,
+with a single parent on that branch, changing only `composer.json`, `composer.lock` and YAML under
+`config/project` in the working directory, with the commit message above for this dispatch's
+package, version and patch. `ci/check-branch.sh` decides this in the `check` job, which runs none of
+the site's code. A branch that fails is deleted and the change prepared afresh. When a re-run would
+update an open pull request whose branch fails, the run stops for a person to review it instead.
+
+The commit the run prepared or adopted is named in the pull request body, and it is what the
+comparison waits for the environment to report. The site's deploy is started on the branch, because
+`workflow_dispatch` and branch-based deploy hooks cannot deploy a commit, so `ci/check-head.sh`
+checks that the branch still points at that commit before the deploy starts and again before the
+pull request is opened or updated, and stops the run if it has moved.
 
 ## Project config and schema versions
 

@@ -99,9 +99,9 @@ test('the runner is always the commit the workflow file was read from, and a cal
         expect(workflow).not.toContain('runner_ref');
         expect(workflow).not.toContain('RUNNER_REF');
     }
-    // Every checkout of the runner (prepare, deploy and pull_request, and the verification job) takes
-    // the workflow's own commit directly.
-    for (const [workflow, count] of [[remediate, 3], [verification, 1]] as const) {
+    // Every checkout of the runner (check, prepare, push, deploy and pull_request, and the
+    // verification job) takes the workflow's own commit directly.
+    for (const [workflow, count] of [[remediate, 5], [verification, 1]] as const) {
         expect(workflow.match(/^\s+repository: zaengle\/phone-home-workflows$/gm)?.length ?? 0).toBe(count);
         expect(workflow.match(/^\s+repository: zaengle\/phone-home-workflows\n\s+(?:#.*\n\s+)*ref: \$\{\{ job\.workflow_sha \}\}$/gm)?.length ?? 0).toBe(count);
     }
@@ -109,7 +109,9 @@ test('the runner is always the commit the workflow file was read from, and a cal
 
 test('each runner checkout is followed by a check that it is the workflow\'s own commit', () => {
     const jobs: [string, string, string][] = [
+        ['check', job('check'), 'runner'],
         ['prepare', job('prepare'), '.phonehome-runner'],
+        ['push', job('push'), '.phonehome-runner'],
         ['deploy', job('deploy'), 'runner'],
         ['pull_request', job('pull_request'), 'runner'],
         ['verify (site-verification.yml)', verificationJob(), 'runner'],
@@ -244,8 +246,10 @@ test('a comparison waits for the environment to be running the commit, whatever 
     expect(verification).toMatch(/if: inputs\.mode == 'compare'\n\s+uses: actions\/checkout@[0-9a-f]{40}.*\n\s+with:\n\s+ref: \$\{\{ inputs\.lock_ref \|\| github\.sha \}\}/);
     expect(verification).toContain("PHV_EXPECT_LOCK: ${{ inputs.mode == 'compare' && format('../../../site/{0}', inputs.lock_path) || '' }}");
     expect(verification).toContain('PHV_DEPLOY_TIMEOUT: ${{ inputs.deploy_timeout }}');
-    // The remediation's own comparison is of the branch, not of the commit the dispatch ran on.
-    expect(job('verify')).toContain('lock_ref: ${{ inputs.branch }}');
+    // The remediation's own comparison is of the commit the run prepared or adopted, not of the
+    // commit the dispatch ran on, and not of the branch, which could have moved since.
+    expect(job('verify')).toContain('lock_ref: ${{ needs.push.outputs.head_sha || needs.check.outputs.head_sha }}');
+    expect(job('verify')).toMatch(/needs: \[[^\]]*\bpush\b[^\]]*\]/);
 });
 
 test('a re-run updates the open pull request rather than failing to open a second', () => {
@@ -291,16 +295,16 @@ test('the example callers pin the shared workflows to one release tag, never a b
     const refs = examples.flatMap((text) => [...text.matchAll(/uses: zaengle\/phone-home-workflows\/\.github\/workflows\/[a-z-]+\.yml@(\S+)/g)].map((match) => match[1]));
 
     expect(refs).toHaveLength(3);
-    expect(new Set(refs)).toEqual(new Set(['1.2.1']));
+    expect(new Set(refs)).toEqual(new Set(['1.2.2']));
 });
 
 test('every step that touches composer.json or composer.lock runs inside working_directory', () => {
     // A site that keeps its Craft application in `src/` has no Composer files at the repository
     // root, so any step left at the root would fail there or write a lock file nobody deploys.
     const steps = [...job('prepare').split(/\n {6}- /).slice(1), ...job('push').split(/\n {6}- /).slice(1)];
-    const touching = steps.filter((step) => /composer|resolve-change\.sh/.test(step) && !step.startsWith('uses: shivammathur') && !/^(?:name: .*\n\s+)?uses: /.test(step));
+    const touching = steps.filter((step) => /composer|resolve-change\.sh|check-change\.php/.test(step) && !step.startsWith('uses: shivammathur') && !/^(?:name: .*\n\s+)?uses: /.test(step));
 
-    expect(touching.map((step) => step.match(/^name: (.*)/)?.[1])).toEqual(['Resolve the change', 'Stage the changed files', 'Apply the changed files', 'Push the branch']);
+    expect(touching.map((step) => step.match(/^name: (.*)/)?.[1])).toEqual(['Resolve the change', 'Stage the changed files', 'Apply the changed files', 'Check the content of the changed files', 'Push the branch']);
 
     for (const step of touching) {
         expect(step).toContain('working-directory: ${{ inputs.working_directory }}');
@@ -393,6 +397,19 @@ test('the Playwright image matches the Playwright the runner installs', () => {
         expect(images.length).toBeGreaterThan(0);
         expect(new Set(images)).toEqual(new Set([version]));
     }
+});
+
+test('the Playwright image is pinned by digest, and CI and the DDEV service use the same one', () => {
+    // A tag can be moved to different contents; a digest cannot. The two must also agree, so a
+    // local baseline and a CI baseline are rendered by the same image.
+    const compose = readFileSync(new URL('../../ddev/docker-compose.playwright.yaml', import.meta.url).pathname, 'utf8');
+    const references = [verification, compose].flatMap((text) => [...text.matchAll(/image: (mcr\.microsoft\.com\/playwright:\S+)/g)].map((match) => match[1]));
+
+    expect(references).toHaveLength(2);
+    for (const reference of references) {
+        expect(reference).toMatch(/^mcr\.microsoft\.com\/playwright:v[\d.]+-noble@sha256:[0-9a-f]{64}$/);
+    }
+    expect(new Set(references).size).toBe(1);
 });
 
 test('the example pair mints a run id Phone Home can link, unique per run', () => {
@@ -533,6 +550,29 @@ test('the push job accepts only the files a remediation commits', () => {
     }
 
     expect(apply(['composer.lock']).status).toBe(1);
+});
+
+test('the push job checks the content of the changed files before it commits, and the pull request takes what moved from it', () => {
+    const steps = job('push').split(/\n {6}- /);
+    const names = steps.map((step) => step.match(/^name: (.*)/)?.[1]);
+    const content = names.indexOf('Check the content of the changed files');
+
+    expect(content).toBe(names.indexOf('Apply the changed files') + 1);
+    expect(content).toBe(names.indexOf('Push the branch') - 1);
+    expect(steps[content]).toContain('id: content');
+    expect(steps[content]).toContain('PACKAGE_HOSTS: ${{ inputs.package_hosts }}');
+    expect(steps[content]).toContain('PROJECT_CONFIG_FILES: ${{ steps.apply.outputs.project_config_files }}');
+    expect(steps[content]).toContain('php "$GITHUB_WORKSPACE/.phonehome-runner/tools/site-verification/ci/check-change.php"');
+    // Run with no shell options that would let it fail quietly; a failure stops the job before the push.
+    expect(steps[content]).not.toContain('continue-on-error');
+    expect(job('push')).toContain('moved: ${{ steps.content.outputs.moved }}');
+    expect(job('push')).toContain('count: ${{ steps.content.outputs.count }}');
+
+    expect(job('pull_request')).toContain('MOVED: ${{ needs.push.outputs.moved }}');
+    expect(job('pull_request')).toContain('COUNT: ${{ needs.push.outputs.count }}');
+    expect(remediate).not.toContain('needs.prepare.outputs.moved');
+    expect(remediate).not.toContain('needs.prepare.outputs.count');
+    expect(remediate).toMatch(/\n {6}package_hosts:\n(?: {8}.*\n)*? {8}default: 'api\.github\.com github\.com codeload\.github\.com repo\.packagist\.org packagist\.org'\n/);
 });
 
 test('a dispatch is refused unless the branch names its own patch and site', () => {
@@ -796,4 +836,242 @@ test('the assessment is written to the step output under a delimiter nobody can 
     expect(match).not.toBeNull();
     expect(match?.[2]).toBe('{"a":1}\nCONTEXT\nverdict=passed');
     expect(write().split('\n')[0]).not.toBe(first.split('\n')[0]);
+});
+
+/** The commit the run prepared or adopted, as every job after `push` names it. */
+const HEAD_SHA = '${{ needs.push.outputs.head_sha || needs.check.outputs.head_sha }}';
+
+test('the commit the run prepared or adopted is published and reaches the deploy, the comparison and the pull request', () => {
+    expect(job('push')).toContain('head_sha: ${{ steps.pushed.outputs.head_sha }}');
+    expect(job('push')).toContain('echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"');
+    expect(job('check')).toContain('head_sha: ${{ steps.branch.outputs.head_sha }}');
+
+    // The deploy and the pull request both check the branch still points at it, before they act.
+    for (const name of ['deploy', 'pull_request']) {
+        const steps = job(name).split(/\n {6}- /);
+        const guard = steps.findIndex((step) => step.startsWith('name: Check the branch is still the commit this run prepared'));
+        expect(guard, name).toBeGreaterThan(-1);
+        expect(steps[guard]).toContain(`EXPECTED_SHA: ${HEAD_SHA}`);
+        expect(steps[guard]).toContain('run: bash runner/tools/site-verification/ci/check-head.sh');
+        const acts = steps.findIndex((step) => /deploy-watch\.sh|open-pr\.sh/.test(step));
+        expect(acts, name).toBeGreaterThan(guard);
+    }
+    expect(job('pull_request')).toContain(`HEAD_SHA: ${HEAD_SHA}`);
+});
+
+/**
+ * A site repository with a remote, standing in for the one the `check` job runs in, so the job's
+ * own branch step can be run against real git: the base on `main`, and whatever the test pushes to
+ * the remediation branch.
+ */
+function siteRepository() {
+    const root = mkdtempSync(join(tmpdir(), 'phv-adopt-'));
+    const origin = join(root, 'origin.git');
+    const work = join(root, 'work');
+    const git = (cwd: string, ...args: string[]) => {
+        const run = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' });
+        if (run.status !== 0) throw new Error(`git ${args.join(' ')}: ${run.stderr}`);
+
+        return run.stdout.trim();
+    };
+    git(root, 'init', '-q', '--bare', origin);
+    git(root, 'clone', '-q', origin, work);
+    writeFileSync(join(work, 'composer.json'), '{}\n');
+    writeFileSync(join(work, 'composer.lock'), '{"v":1}\n');
+    git(work, 'add', '.');
+    git(work, 'commit', '-q', '-m', 'Base');
+    git(work, 'push', '-q', 'origin', 'HEAD:main');
+
+    return { root, origin, work, git };
+}
+
+const BRANCH = 'security/patch-7-site-3';
+const MESSAGE = 'Security: craftcms/cms to 5.8.15 (Phone Home patch 7)';
+
+/** Pushes the remediation branch built by `build` from the base, the way a run or a writer might. */
+function pushBranch(repo: ReturnType<typeof siteRepository>, build: (commit: (files: Record<string, string>, message?: string) => void) => void) {
+    repo.git(repo.work, 'checkout', '-q', '-B', BRANCH, 'origin/main');
+    build((files, message = MESSAGE) => {
+        for (const [file, content] of Object.entries(files)) {
+            spawnSync('mkdir', ['-p', join(repo.work, file, '..')]);
+            writeFileSync(join(repo.work, file), content);
+        }
+        repo.git(repo.work, 'add', '-A');
+        repo.git(repo.work, 'commit', '-q', '-m', message);
+    });
+    repo.git(repo.work, 'push', '-q', '-f', 'origin', `${BRANCH}:${BRANCH}`);
+    repo.git(repo.work, 'checkout', '-q', '--detach', 'origin/main');
+
+    return repo.git(repo.work, 'rev-parse', BRANCH);
+}
+
+/** A stand-in `gh` that reports how many open and closed pull requests the branch has. */
+function prCounts(dir: string, open: number, closed: number): string {
+    const bin = join(dir, 'gh-bin');
+    spawnSync('mkdir', ['-p', bin]);
+    writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash
+case "$*" in
+  *"--state open"*) echo ${open} ;;
+  *"--state closed"*) echo ${closed} ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+
+    return bin;
+}
+
+/** Runs the `check` job's branch step in the stand-in repository. */
+function runBranchStep(repo: ReturnType<typeof siteRepository>, options: { open?: number; closed?: number; attempt?: string; workingDirectory?: string } = {}) {
+    const script = stepScript(job('check'), 'Check whether this branch and its pull request already exist');
+    expect(script).not.toBe('');
+    // The runner, where the step expects it.
+    spawnSync('mkdir', ['-p', join(repo.work, 'runner/tools/site-verification')]);
+    spawnSync('rm', ['-rf', join(repo.work, 'runner/tools/site-verification/ci')]);
+    spawnSync('ln', ['-s', new URL('../../ci', import.meta.url).pathname, join(repo.work, 'runner/tools/site-verification/ci')]);
+    const outputs = join(repo.root, 'outputs');
+    writeFileSync(outputs, '');
+    const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+        cwd: repo.work,
+        env: {
+            PATH: `${prCounts(repo.root, options.open ?? 0, options.closed ?? 0)}:${process.env.PATH ?? ''}`,
+            HOME: repo.root,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GITHUB_OUTPUT: outputs,
+            BRANCH, BASE: 'main', RUN_ATTEMPT: options.attempt ?? '1',
+            WORKING_DIRECTORY: options.workingDirectory ?? '.',
+            PACKAGE: 'craftcms/cms', VERSION: '5.8.15', PATCH_ID: '7',
+        },
+        encoding: 'utf8',
+    });
+    const remote = spawnSync('git', ['ls-remote', '--heads', repo.origin, `refs/heads/${BRANCH}`], { encoding: 'utf8' }).stdout.trim();
+
+    return {
+        status: run.status,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        outputs: Object.fromEntries(readFileSync(outputs, 'utf8').trim().split('\n').filter(Boolean).map((line) => line.split('=', 2) as [string, string])),
+        branchKept: remote !== '',
+    };
+}
+
+test.describe('adopting an existing remediation branch', () => {
+    test('a branch that is exactly what the push job makes is adopted at its head', () => {
+        const repo = siteRepository();
+        const head = pushBranch(repo, (commit) => commit({ 'composer.lock': '{"v":2}\n', 'config/project/project.yaml': 'a: 1\n' }));
+
+        const result = runBranchStep(repo);
+
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        expect(result.outputs).toEqual({ has_pr: '0', existing: '1', head_sha: head });
+        expect(result.branchKept).toBe(true);
+    });
+
+    test('the same holds inside a working directory', () => {
+        const repo = siteRepository();
+        const head = pushBranch(repo, (commit) => commit({ 'src/composer.lock': '{"v":2}\n', 'src/composer.json': '{"a":1}\n', 'src/config/project/x/y.yml': 'b: 2\n' }));
+
+        expect(runBranchStep(repo, { workingDirectory: './src/' }).outputs).toEqual({ has_pr: '0', existing: '1', head_sha: head });
+    });
+
+    for (const [name, build] of [
+        ['two commits', (commit: (files: Record<string, string>, message?: string) => void) => {
+            commit({ 'composer.lock': '{"v":2}\n' });
+            commit({ 'composer.lock': '{"v":3}\n' });
+        }],
+        ['a commit touching another file', (commit: (files: Record<string, string>, message?: string) => void) => commit({ 'composer.lock': '{"v":2}\n', 'web/index.php': '<?php\n' })],
+        ['a commit with the wrong message', (commit: (files: Record<string, string>, message?: string) => void) => commit({ 'composer.lock': '{"v":2}\n' }, 'Security: craftcms/cms to 5.8.16 (Phone Home patch 7)')],
+        ['a commit outside the working directory', (commit: (files: Record<string, string>, message?: string) => void) => commit({ 'composer.lock': '{"v":2}\n' })],
+    ] as const) {
+        test(`${name} is refused, deleted and prepared afresh`, () => {
+            const repo = siteRepository();
+            pushBranch(repo, build);
+
+            const result = runBranchStep(repo, name.includes('working directory') ? { workingDirectory: 'src' } : {});
+
+            expect(result.status, result.stdout + result.stderr).toBe(0);
+            expect(result.stdout).toContain('::warning::');
+            expect(result.outputs).toEqual({ has_pr: '0', existing: '0', head_sha: '' });
+            expect(result.branchKept).toBe(false);
+        });
+    }
+
+    test('a branch not based on the base branch is refused', () => {
+        const repo = siteRepository();
+        // One commit, with the right files and message, on top of history the base does not have.
+        repo.git(repo.work, 'checkout', '-q', '--orphan', 'elsewhere');
+        writeFileSync(join(repo.work, 'composer.json'), '{}\n');
+        repo.git(repo.work, 'add', '-A');
+        repo.git(repo.work, 'commit', '-q', '-m', 'Unrelated');
+        repo.git(repo.work, 'checkout', '-q', '-B', BRANCH);
+        writeFileSync(join(repo.work, 'composer.lock'), '{"v":2}\n');
+        repo.git(repo.work, 'add', '-A');
+        repo.git(repo.work, 'commit', '-q', '-m', MESSAGE);
+        repo.git(repo.work, 'push', '-q', '-f', 'origin', `${BRANCH}:${BRANCH}`);
+        repo.git(repo.work, 'checkout', '-q', '--detach', 'origin/main');
+
+        const result = runBranchStep(repo);
+
+        expect(result.stdout).toContain('not based on the base branch');
+        expect(result.outputs.existing).toBe('0');
+        expect(result.branchKept).toBe(false);
+    });
+
+    test('a re-run with a pull request open stops, rather than updating it, when the branch was changed', () => {
+        const repo = siteRepository();
+        pushBranch(repo, (commit) => {
+            commit({ 'composer.lock': '{"v":2}\n' });
+            commit({ 'web/index.php': '<?php\n' }, 'Tidy up');
+        });
+
+        const result = runBranchStep(repo, { open: 1, attempt: '2' });
+
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain('::error::');
+        expect(result.stdout).toContain('changed outside Phone Home');
+        // Nothing is published that would let a later job update the pull request, and the branch
+        // is left for a person to look at.
+        expect(result.outputs.has_pr).toBeUndefined();
+        expect(result.branchKept).toBe(true);
+    });
+
+    test('a re-run with a pull request open adopts an unchanged branch and redoes the verification', () => {
+        const repo = siteRepository();
+        const head = pushBranch(repo, (commit) => commit({ 'composer.lock': '{"v":2}\n' }));
+
+        expect(runBranchStep(repo, { open: 1, attempt: '2' }).outputs).toEqual({ has_pr: '0', existing: '1', head_sha: head });
+    });
+
+    test('a new dispatch with a pull request open leaves it alone, as before', () => {
+        const repo = siteRepository();
+        pushBranch(repo, (commit) => {
+            commit({ 'composer.lock': '{"v":2}\n' });
+            // A person committing project config after applying the update locally, as the caution asks.
+            commit({ 'config/project/project.yaml': 'a: 1\n' }, 'Apply locally');
+        });
+
+        const result = runBranchStep(repo, { open: 1, attempt: '1' });
+
+        expect(result.status).toBe(0);
+        expect(result.outputs.has_pr).toBe('1');
+        expect(result.branchKept).toBe(true);
+    });
+
+    test('a branch whose pull request was merged or closed is still deleted and prepared afresh', () => {
+        const repo = siteRepository();
+        pushBranch(repo, (commit) => commit({ 'composer.lock': '{"v":2}\n' }));
+
+        const result = runBranchStep(repo, { closed: 1 });
+
+        expect(result.outputs).toEqual({ has_pr: '0', existing: '0', head_sha: '' });
+        expect(result.branchKept).toBe(false);
+    });
+});
+
+test('the example remediation caller writes its deploy workflow literally rather than taking it from the dispatch', () => {
+    const example = readFileSync(new URL('../../examples/remediate.yml', import.meta.url).pathname, 'utf8');
+
+    // Still declared, because Phone Home sends it and GitHub refuses an undeclared input.
+    expect(example).toContain("deploy_workflow: { required: false, type: string, default: '' }");
+    expect(example).not.toContain('inputs.deploy_workflow');
+    expect(example).toMatch(/^      deploy_workflow: [\w.-]+\.ya?ml$/m);
 });

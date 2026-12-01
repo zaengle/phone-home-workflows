@@ -33,8 +33,9 @@
 # wait for someone to approve it. GitHub creates an environment that a job names and that does not
 # exist yet, with no branch rules, so create these before the first run rather than after.
 #
-# Fill in the three values marked below. `verify_origin` is the staging site's origin, and
-# `environment` is the environment linked to that site, usually `staging`. A site with nowhere to
+# Fill in the values marked below. `verify_origin` is the staging site's origin, `environment` is
+# the environment linked to that site, usually `staging`, and `deploy_workflow` is the file name of
+# this repository's own deploy workflow. A site with nowhere to
 # verify sets `verify_origin: ''` and names the environment linked to the site being remediated,
 # usually `production`; its pull request is then opened unverified and says so.
 name: Prepare security remediation
@@ -47,9 +48,10 @@ on:
       branch: { required: true, type: string }
       package: { required: true, type: string }
       version: { required: true, type: string }
-      # Declared but deliberately not used. Phone Home still sends these two with every dispatch
+      # Declared but deliberately not used. Phone Home still sends these three with every dispatch
       # for now, and GitHub refuses a dispatch that carries an input the workflow does not declare.
-      # The origins this workflow uses are the ones written into `with:` below.
+      # The origins and the deploy workflow this workflow uses are the ones written into `with:`
+      # below.
       verify_origin: { required: false, type: string, default: '' }
       dashboard_origin: { required: false, type: string, default: '' }
       deploy_workflow: { required: false, type: string, default: '' }
@@ -83,7 +85,7 @@ jobs:
     # A release tag, never a branch: the runner follows this file's commit, so this is the one thing
     # to pin. 1.1.0 is the earliest tag this file works with, because it is the first to accept
     # `environment`; move to a later one by changing this line.
-    uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.1
+    uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.2
     with:
       patch_id: ${{ inputs.patch_id }}
       site_id: ${{ inputs.site_id }}
@@ -91,15 +93,21 @@ jobs:
       package: ${{ inputs.package }}
       version: ${{ inputs.version }}
       # Fill these in. They are written here rather than taken from the dispatch, so the origins a
-      # run uses are the ones this repository chose.
+      # run uses, and the workflow it deploys with, are the ones this repository chose.
       verify_origin: https://STAGING_ORIGIN_TO_FILL_IN
       dashboard_origin: https://PHONE_HOME_ORIGIN_TO_FILL_IN
       environment: staging
-      deploy_workflow: ${{ inputs.deploy_workflow }}
+      # Set this to the file name of this site's own deploy workflow, the one that deploys a ref to
+      # verify_origin (see deploy-staging.yml). It runs only when verify_origin is set.
+      deploy_workflow: deploy-staging.yml
       php_version: '8.3'
       # Where composer.json and composer.lock live. Change it to the subdirectory, such as 'src',
       # when this site keeps its Craft application there rather than at the repository root.
       working_directory: '.'
+      # The hosts an added or changed package in composer.lock may be downloaded from, over https.
+      # Leave it out to use the defaults. A site that installs packages from another host, such as
+      # a private Composer repository, uncomments it and adds that host to the defaults.
+      # package_hosts: 'api.github.com github.com codeload.github.com repo.packagist.org packagist.org'
     secrets:
       composer_auth: ${{ secrets.COMPOSER_AUTH }}
       basic_auth_user: ${{ secrets.STAGING_BASIC_AUTH_USER }}

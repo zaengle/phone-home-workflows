@@ -47,7 +47,7 @@ require('fs').appendFileSync(process.env.CALLS, JSON.stringify(process.argv.slic
     const version = `5.8.15 $(touch "${marker}")`;
     const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
         cwd: dir,
-        env: { PATH: `${dir}:${process.env.PATH ?? ''}`, CALLS: calls, BRANCH: 'security/patch-1', PACKAGE: 'craftcms/cms', VERSION: version, PATCH_ID: '1' },
+        env: { PATH: `${dir}:${process.env.PATH ?? ''}`, CALLS: calls, GITHUB_OUTPUT: join(dir, 'outputs'), BRANCH: 'security/patch-1', PACKAGE: 'craftcms/cms', VERSION: version, PATCH_ID: '1' },
         encoding: 'utf8',
     });
 
@@ -229,6 +229,52 @@ test.describe('pr-body.sh on how far the update reached', () => {
 
     test('a run that did not resolve the change says nothing about scope', () => {
         expect(prBody({ ...verified, SCOPE: '' })).not.toContain('allowed to move');
+    });
+});
+
+test.describe('pr-body.sh on the text the prepare job hands over', () => {
+    const MARKUP = 'a `b` <c> [d](e) | @f !g #h *i* &amp; {j} \\k';
+
+    test('single-line text keeps ordinary punctuation and reduces everything else to "?"', () => {
+        const body = prBody({
+            ...verified,
+            SCOPE: 'dependencies',
+            SCOPE_REASON: `verbb/formie 3.1.43 requires verbb/base ^3.0.17 (it said: "no"). ${MARKUP}\nnext line`,
+            SCHEMA_ERROR: `Could not install. ${MARKUP}`,
+            DEPLOY_CONFIRMATION: `the environment reported commit dca2ad2f ${MARKUP}`,
+        });
+
+        expect(body).toContain('Composer reported: verbb/formie 3.1.43 requires verbb/base ^3.0.17 (it said: "no"). a ?b? ?c? ?d?(e) ? ?f ?g ?h ?i? ?amp; ?j? ?k next line');
+        expect(body).toContain('> Could not install. a ?b? ?c? ?d?(e) ? ?f ?g ?h ?i? ?amp; ?j? ?k Check that project config');
+        expect(body).toContain('Before the comparison, the environment reported commit dca2ad2f a ?b? ?c? ?d?(e) ? ?f ?g ?h ?i? ?amp; ?j? ?k, confirming');
+    });
+
+    test('list text is reduced line by line, keeping the arrow between before and after', () => {
+        const body = prBody({
+            ...verified,
+            SCHEMA_CHANGES: 'formie 3.4.12 -> 3.4.13\n\nseo <x> -> [y]\r',
+            APPLY_LOCALLY: 'verbb/formie: m261001_000000_move_settings.php\nevil `x` @y',
+            SCHEMA_UNKNOWN: 'seomatic\nretour <b>',
+        });
+
+        expect(body).toContain('- formie 3.4.12 -> 3.4.13\n- seo ?x? -> ?y?\n\n');
+        expect(body).toContain('> - verbb/formie: m261001_000000_move_settings.php\n> - evil ?x? ?y\n');
+        expect(body).toContain('> - seomatic\n> - retour ?b?\n');
+    });
+
+    test('long text is cut rather than carried whole', () => {
+        const body = prBody({ ...verified, SCOPE: 'all', SCOPE_REASON: 'x'.repeat(1000), SCHEMA_UNKNOWN: 'y'.repeat(1000) });
+
+        expect(body).toContain(`Composer reported: ${'x'.repeat(400)}\n`);
+        expect(body).toContain(`> - ${'y'.repeat(200)}\n`);
+    });
+
+    test('a scope that is not one of the known values is refused', () => {
+        const run = spawnSync('bash', [join(ci, 'pr-body.sh')], { env: { PATH: process.env.PATH ?? '', ...verified, SCOPE: 'exact`x`' }, encoding: 'utf8' });
+
+        expect(run.status).toBe(1);
+        expect(run.stdout).toBe('');
+        expect(run.stderr).toContain('SCOPE must be exact, dependencies, all or empty.');
     });
 });
 
@@ -1039,5 +1085,50 @@ test.describe('resolve-change.sh', () => {
         expect(result.stdout).toContain('set working_directory to it in the calling workflow');
         expect(result.calls).toEqual([]);
         expect(existsSync(join(site.root, 'composer.lock'))).toBe(false);
+    });
+});
+
+test.describe('the commit a run prepared', () => {
+    const SHA = 'a'.repeat(40);
+
+    test('is named in the pull request body, with what verification covered', () => {
+        const run = (env: Record<string, string>) => spawnSync('bash', [join(ci, 'pr-body.sh')], { env: { PATH: process.env.PATH ?? '', PATCH_ID: '7', ...env }, encoding: 'utf8' });
+
+        expect(run({ HEAD_SHA: SHA, ORIGIN: 'https://staging.example' }).stdout).toContain(`This pull request was prepared and verified at commit \`${SHA}\`. Any later commit on this branch was neither.`);
+        expect(run({ HEAD_SHA: SHA }).stdout).toContain(`This pull request was prepared at commit \`${SHA}\`. Any later commit on this branch was not.`);
+        expect(run({}).stdout).not.toContain('at commit');
+    });
+
+    /** check-head.sh against a stand-in `gh` that reports the branch at `actual`. */
+    function checkHead(actual: string | null, expected: string) {
+        const dir = mkdtempSync(join(tmpdir(), 'phv-head-'));
+        const calls = join(dir, 'calls');
+        writeFileSync(join(dir, 'gh'), `#!/usr/bin/env bash
+echo "$*" >> '${calls}'
+${actual === null ? 'exit 1' : `echo ${actual}`}
+`, { mode: 0o755 });
+        const run = spawnSync('bash', [join(ci, 'check-head.sh')], {
+            env: { PATH: `${dir}:${process.env.PATH ?? ''}`, BRANCH: 'security/patch-7-site-3', EXPECTED_SHA: expected, GITHUB_REPOSITORY: 'z/site' },
+            encoding: 'utf8',
+        });
+
+        return { status: run.status, stdout: run.stdout, calls: existsSync(calls) ? readFileSync(calls, 'utf8') : '' };
+    }
+
+    test('lets the run go on while the branch is still there', () => {
+        const result = checkHead(SHA, SHA);
+
+        expect(result.status).toBe(0);
+        expect(result.calls).toBe('api repos/z/site/git/ref/heads/security/patch-7-site-3 --jq .object.sha\n');
+    });
+
+    test('stops the run when the branch has moved off it, has gone, or the commit is unknown', () => {
+        for (const [actual, expected] of [['b'.repeat(40), SHA], [null, SHA], [SHA, ''], [SHA, 'main']] as const) {
+            const result = checkHead(actual, expected);
+
+            expect(result.status, `${actual} ${expected}`).toBe(1);
+            expect(result.stdout).toContain('::error::');
+        }
+        expect(checkHead('b'.repeat(40), SHA).stdout).toContain('changed outside Phone Home');
     });
 });

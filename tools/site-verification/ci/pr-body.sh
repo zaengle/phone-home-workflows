@@ -13,9 +13,11 @@
 #                          could not be fetched.
 #   ORIGIN                 The environment the change was verified against. Empty means the site
 #                          has none and the pull request was opened without verification.
-#   MOVED, COUNT           What Composer moved, one "name before -> after" per line, and how many.
+#   MOVED, COUNT           What moved, as the push job recomputed it from the two lock files, one
+#                          "name before -> after" per line, and how many.
 #   SCOPE, SCOPE_REASON    How far the update had to widen (exact, dependencies or all) and the
 #                          conflict that made it widen. Empty when this run did not resolve the change.
+#                          Any other SCOPE is refused.
 #   SCHEMA_CHANGES         Schema versions brought into step in project config, one per line.
 #   APPLY_LOCALLY          New migrations that write project config, one per line. Not empty means
 #                          the update has to be applied locally before merging.
@@ -34,13 +36,57 @@
 #   VERIFICATION           The compare's outcome as the runner reported it.
 #   VERIFICATION_SUMMARY   One line on what the compare found.
 #   ENVIRONMENT            One line on what the site reports moved since the baseline.
+#   HEAD_SHA               The commit this run prepared or adopted, and verified when it verified
+#                          anything. Named in the body so a later commit on the branch cannot pass
+#                          for what Phone Home prepared.
 
 set -euo pipefail
 
 : "${PATCH_ID:=?}" "${DASHBOARD_ORIGIN:=}" "${ORIGIN:=}" "${MOVED:=}" "${COUNT:=0}" "${CONTEXT:=}" "${SCOPE:=}" "${SCOPE_REASON:=}"
 : "${BASELINE:=}" "${BASELINE_SUMMARY:=}" "${DEPLOYED:=}" "${DEPLOY_JOB:=}" "${DEPLOY_RUN_URL:=}"
 : "${VERIFY_JOB:=}" "${VERIFICATION:=}" "${VERIFICATION_SUMMARY:=}" "${ENVIRONMENT:=}"
-: "${DEPLOY_CONFIRMED_BY:=}" "${DEPLOY_CONFIRMATION:=}" "${SCHEMA_CHANGES:=}" "${APPLY_LOCALLY:=}" "${SCHEMA_UNKNOWN:=}" "${SCHEMA_ERROR:=}"
+: "${HEAD_SHA:=}" "${DEPLOY_CONFIRMED_BY:=}" "${DEPLOY_CONFIRMATION:=}" "${SCHEMA_CHANGES:=}" "${APPLY_LOCALLY:=}" "${SCHEMA_UNKNOWN:=}" "${SCHEMA_ERROR:=}"
+
+# The prepare job's text is reduced to a small set of characters before it is written into the body,
+# the same way check-change.php reduces the moved list: any character outside the set becomes "?".
+# The set keeps ordinary sentence punctuation and the characters of package names and version
+# constraints, and leaves out every character Markdown or GitHub gives a meaning to in running text.
+# The trailing "-" is literal only while it ends the set, so anything added to the set goes in front.
+SAFE_CHARS="A-Za-z0-9 .,:;()'\"/_+=~^%-"
+
+# One line of text: line breaks and tabs become spaces, then the text is reduced and cut to 400.
+safe_line() {
+    printf '%s' "$1" | LC_ALL=C tr '\r\n\t' '   ' | LC_ALL=C tr -c "$SAFE_CHARS" '?' | LC_ALL=C cut -c1-400
+}
+
+# A list, one entry per line. Each line is reduced and cut to 200 characters on its own, keeping the
+# " -> " that separates a before from an after, and empty lines are dropped.
+safe_list() {
+    local line arrow=$'\037'
+    printf '%s\n' "$1" | while IFS= read -r line; do
+        line="${line//$'\r'/}"
+        [ -n "$line" ] || continue
+        line="${line// -> /$arrow}"
+        line="$(printf '%s' "$line" | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -c "${arrow}${SAFE_CHARS}" '?' | LC_ALL=C cut -c1-200)"
+        printf '%s\n' "${line//$arrow/ -> }"
+    done
+}
+
+# SCOPE is one of the values resolve-change.sh writes, or nothing.
+case "$SCOPE" in
+    ''|exact|dependencies|all) ;;
+    *)
+        echo "::error::SCOPE must be exact, dependencies, all or empty." >&2
+        exit 1
+        ;;
+esac
+
+SCOPE_REASON="$(safe_line "$SCOPE_REASON")"
+SCHEMA_ERROR="$(safe_line "$SCHEMA_ERROR")"
+DEPLOY_CONFIRMATION="$(safe_line "$DEPLOY_CONFIRMATION")"
+SCHEMA_CHANGES="$(safe_list "$SCHEMA_CHANGES")"
+APPLY_LOCALLY="$(safe_list "$APPLY_LOCALLY")"
+SCHEMA_UNKNOWN="$(safe_list "$SCHEMA_UNKNOWN")"
 
 # The patch is named as a link to its page in Phone Home, never as `#<number>`. GitHub turns a bare
 # `#90` into a link to issue or pull request 90 of whichever repository the body lands in, which
@@ -143,6 +189,14 @@ fi
 
 echo "Prepared by Phone Home for ${patch_ref}."
 echo
+if [ -n "$HEAD_SHA" ]; then
+    if [ -n "$ORIGIN" ]; then
+        echo "This pull request was prepared and verified at commit \`${HEAD_SHA}\`. Any later commit on this branch was neither."
+    else
+        echo "This pull request was prepared at commit \`${HEAD_SHA}\`. Any later commit on this branch was not."
+    fi
+    echo
+fi
 echo "$why"
 echo
 if [ -n "$scale" ]; then

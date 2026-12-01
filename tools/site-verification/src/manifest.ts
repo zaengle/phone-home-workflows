@@ -72,6 +72,54 @@ export interface Abort {
     detail: string[];
 }
 
+/**
+ * The form a page id must take. Page ids become file names in the bundle and in the snapshot
+ * directory, so only letters, digits, hyphens and underscores are accepted, starting with a letter
+ * or digit, up to 64 characters.
+ */
+export const PAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** The form a snapshot file name must take: a page id followed by one of the extensions the runner writes. */
+const SNAPSHOT_FILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(png|txt)$/;
+
+export function isSafePageId(id: unknown): id is string {
+    return typeof id === 'string' && PAGE_ID_PATTERN.test(id);
+}
+
+export function isSafeSnapshotName(name: unknown): name is string {
+    return typeof name === 'string' && SNAPSHOT_FILE_PATTERN.test(name);
+}
+
+/**
+ * Why the pages' ids cannot be used, or an empty list when they can.
+ *
+ * Returned rather than thrown, so a caller can record the reasons as the run's outcome. An id that
+ * is not a string, does not match PAGE_ID_PATTERN, or repeats another page's id is refused.
+ */
+export function pageIdErrors(pages: unknown[]): string[] {
+    const errors: string[] = [];
+    const seen = new Set<string>();
+
+    pages.forEach((page, index) => {
+        const id = page !== null && typeof page === 'object' ? (page as { id?: unknown }).id : undefined;
+
+        if (!isSafePageId(id)) {
+            // The id itself is not repeated, because these reasons are carried into summaries.
+            errors.push(`Page ${index + 1} has an id that is not accepted. A page id must be 1 to 64 letters, digits, hyphens or underscores, starting with a letter or digit.`);
+
+            return;
+        }
+
+        if (seen.has(id)) {
+            errors.push(`The page id "${id}" is used more than once. Each page id must be unique.`);
+        }
+
+        seen.add(id);
+    });
+
+    return errors;
+}
+
 export function bundlePaths(bundleDir: string) {
     return {
         manifest: join(bundleDir, 'manifest.json'),
@@ -338,6 +386,29 @@ export async function pullBaseline(
             files: { name: string; checksum: string; url: string }[];
         };
 
+        const manifestPages = (payload.manifest as { pages?: unknown } | null)?.pages;
+
+        if (!Array.isArray(manifestPages)) {
+            return { ok: false, detail: 'the stored manifest does not list pages' };
+        }
+
+        const idErrors = pageIdErrors(manifestPages);
+
+        if (idErrors.length > 0) {
+            return { ok: false, detail: idErrors.join(' ') };
+        }
+
+        if (!Array.isArray(payload.files)) {
+            return { ok: false, detail: 'the stored baseline does not list its files' };
+        }
+
+        // Every name is checked before anything is written, so a refused baseline leaves nothing behind.
+        const unsafe = payload.files.findIndex((file) => !isSafeSnapshotName(file?.name));
+
+        if (unsafe !== -1) {
+            return { ok: false, detail: `file ${unsafe + 1} of the stored baseline is not named as a page id followed by .png or .txt` };
+        }
+
         mkdirSync(paths.snapshots, { recursive: true });
 
         for (const file of payload.files) {
@@ -404,7 +475,12 @@ export function findArtifacts(outputDir: string): Artifact[] {
                 const suffix = `-${variant}.png`;
 
                 if (entry.name.endsWith(suffix)) {
-                    found.push({ page: entry.name.slice(0, -suffix.length), variant, file: full });
+                    const page = entry.name.slice(0, -suffix.length);
+
+                    // Only files named for an accepted page id are sent; the page name travels in a header.
+                    if (isSafePageId(page)) {
+                        found.push({ page, variant, file: full });
+                    }
                     break;
                 }
             }
@@ -524,6 +600,12 @@ export async function fetchReport(apiOrigin: string, token: string, insecureTls 
 
     if (manifest.pages.length === 0) {
         return { reason: 'invalid_manifest', detail: ['The manifest is valid but names no pages.'] };
+    }
+
+    const idErrors = pageIdErrors(manifest.pages);
+
+    if (idErrors.length > 0) {
+        return { reason: 'invalid_manifest', detail: idErrors };
     }
 
     return { manifest, payload: payload as Record<string, unknown> };
