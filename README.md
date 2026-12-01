@@ -24,7 +24,9 @@ The caller also writes its own `verify_origin` (or `origin`) and `dashboard_orig
 
 ## Upgrading from 1.2.1
 
-A site moving from `1.2.1` to `1.2.2` moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.2`. Nothing else in the callers changes.
+A site moving from `1.2.1` to `1.2.2` moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.2`.
+
+The `remediate.yml` caller should also write `deploy_workflow` literally in its `with:` block, as the file name of the site's own deploy workflow (for example `deploy_workflow: deploy-staging.yml`), rather than passing `${{ inputs.deploy_workflow }}` through from the dispatch. Keep the `deploy_workflow` input declared under `workflow_dispatch`, because Phone Home still sends it and GitHub refuses a dispatch that carries an undeclared input, but do not use it. The example caller shows both. The deploy workflow runs only when `verify_origin` is set, so a site that sets `verify_origin: ''` is unaffected by the value.
 
 From `1.2.2`, `remediate.yml` resumes an existing remediation branch only when it is exactly what the workflow would have pushed: one commit on the branch the run was dispatched on, changing only `composer.json`, `composer.lock` and YAML under `config/project` in the working directory, with the commit message the workflow writes for that patch, package and version. Any other branch of that name is deleted and the change is prepared afresh. When a re-run would update an open pull request whose branch fails that check, the run stops with an error so a person can review the pull request. The pull request body names the commit the run prepared and verified, and the run stops before deploying or opening the pull request if the branch has moved off that commit.
 
