@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { execFile, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -34,28 +34,174 @@ require('fs').writeFileSync(process.env.CALLS, JSON.stringify(process.argv.slice
     expect(args.slice(args.indexOf('-ignore'))).toEqual(['-ignore', 'property "workflow_sha" is not defined in object type']);
 });
 
-test('the workflow treats shell syntax in remediation inputs as literal commit arguments', () => {
+test('the workflow treats shell syntax in remediation inputs as a literal commit message', () => {
     const dir = mkdtempSync(join(tmpdir(), 'phv-input-'));
     const marker = join(dir, 'executed');
-    const calls = join(dir, 'calls');
+    const seen = join(dir, 'seen');
     writeFileSync(join(dir, 'git'), `#!/usr/bin/env node
-require('fs').appendFileSync(process.env.CALLS, JSON.stringify(process.argv.slice(2)) + '\\n');
+const args = process.argv.slice(2).join(' ');
+if (args === 'rev-parse --show-prefix') process.stdout.write('src/\\n');
+else if (args === 'rev-parse --show-toplevel') process.stdout.write(process.env.TOP + '\\n');
+else if (args === 'rev-parse HEAD') process.stdout.write('a'.repeat(40) + '\\n');
+else process.exit(1);
+`, { mode: 0o755 });
+    const script = join(dir, '.phonehome-runner/tools/site-verification/ci');
+    mkdirSync(script, { recursive: true });
+    writeFileSync(join(script, 'commit-change.sh'), `#!/usr/bin/env node
+require('fs').writeFileSync(process.env.SEEN, JSON.stringify({ message: process.env.MESSAGE, files: process.env.FILES, base: process.env.BASE_SHA, cwd: process.cwd() }));
 `, { mode: 0o755 });
     const workflow = readFileSync(new URL('../../../../.github/workflows/remediate.yml', import.meta.url), 'utf8');
     const step = workflow.split('      - name: Push the branch\n')[1].split('\n  # Waits for the baseline')[0];
-    const script = step.split('        run: |\n')[1].split('\n').map((line) => line.replace(/^ {10}/, '')).join('\n');
+    const body = step.split('        run: |\n')[1].split('\n').map((line) => line.replace(/^ {10}/, '')).join('\n');
     const version = `5.8.15 $(touch "${marker}")`;
-    const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+    const run = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', body], {
         cwd: dir,
-        env: { PATH: `${dir}:${process.env.PATH ?? ''}`, CALLS: calls, GITHUB_OUTPUT: join(dir, 'outputs'), BRANCH: 'security/patch-1', PACKAGE: 'craftcms/cms', VERSION: version, PATCH_ID: '1' },
+        env: {
+            PATH: `${dir}:${process.env.PATH ?? ''}`, SEEN: seen, TOP: dir, GITHUB_WORKSPACE: dir,
+            BRANCH: 'security/patch-1', PACKAGE: 'craftcms/cms', VERSION: version, PATCH_ID: '1',
+            PROJECT_CONFIG_FILES: 'config/project/project.yaml',
+        },
         encoding: 'utf8',
     });
 
     expect(run.status, run.stderr).toBe(0);
     expect(existsSync(marker)).toBe(false);
-    expect(readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line))).toContainEqual([
-        'commit', '-m', `Security: craftcms/cms to ${version} (Phone Home patch 1)`,
+    const commit = JSON.parse(readFileSync(seen, 'utf8')) as Record<string, string>;
+    expect(commit.message).toBe(`Security: craftcms/cms to ${version} (Phone Home patch 1)`);
+    expect(commit.files.split('\n')).toEqual(['src/composer.lock', 'src/composer.json', 'src/config/project/project.yaml']);
+    expect(commit.base).toBe('a'.repeat(40));
+    expect(realpathSync(commit.cwd)).toBe(realpathSync(dir));
+});
+
+interface GitHubCall { method: string; url: string; body: unknown }
+
+/**
+ * Runs ci/commit-change.sh against a stand-in for GitHub's REST and GraphQL APIs, recording each
+ * request. `answer` decides each response.
+ */
+async function commitChange(
+    files: Record<string, string | null>,
+    answer: (call: GitHubCall) => { status: number; body: unknown },
+): Promise<{ status: number | null; stderr: string; outputs: string; calls: GitHubCall[] }> {
+    const dir = mkdtempSync(join(tmpdir(), 'phv-commit-'));
+    const paths: string[] = [];
+    for (const [path, content] of Object.entries(files)) {
+        paths.push(path);
+        if (content !== null) {
+            mkdirSync(join(dir, path, '..'), { recursive: true });
+            writeFileSync(join(dir, path), content);
+        }
+    }
+    const calls: GitHubCall[] = [];
+    const server = createServer((request, response) => {
+        let raw = '';
+        request.on('data', (chunk) => { raw += chunk; });
+        request.on('end', () => {
+            const call = { method: request.method ?? '', url: request.url ?? '', body: raw === '' ? null : JSON.parse(raw) };
+            calls.push(call);
+            const { status, body } = answer(call);
+            response.writeHead(status, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify(body));
+        });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const outputs = join(dir, 'outputs');
+    writeFileSync(outputs, '');
+    try {
+        const result = await new Promise<{ status: number | null; stderr: string }>((resolve) => {
+            execFile('bash', [join(ci, 'commit-change.sh')], {
+                cwd: dir,
+                env: {
+                    PATH: process.env.PATH ?? '',
+                    BRANCH: 'security/patch-7-site-3',
+                    BASE_SHA: 'b'.repeat(40),
+                    MESSAGE: 'Security: craftcms/cms to 5.8.15 (Phone Home patch 7)',
+                    FILES: paths.join('\n'),
+                    GH_TOKEN: 'job-token',
+                    GITHUB_REPOSITORY: 'zaengle/site',
+                    GITHUB_API_URL: `http://127.0.0.1:${port}`,
+                    GITHUB_GRAPHQL_URL: `http://127.0.0.1:${port}/graphql`,
+                    GITHUB_OUTPUT: outputs,
+                },
+            }, (error, _stdout, stderr) => resolve({ status: error ? (error as { code?: number }).code ?? 1 : 0, stderr }));
+        });
+
+        return { ...result, outputs: readFileSync(outputs, 'utf8'), calls };
+    } finally {
+        server.close();
+    }
+}
+
+const COMMITTED = 'c'.repeat(40);
+
+function github(call: GitHubCall): { status: number; body: unknown } {
+    if (call.method === 'POST' && call.url === '/repos/zaengle/site/git/refs') {
+        return { status: 201, body: { ref: 'refs/heads/security/patch-7-site-3' } };
+    }
+    if (call.method === 'POST' && call.url === '/graphql') {
+        return { status: 200, body: { data: { createCommitOnBranch: { commit: { oid: COMMITTED } } } } };
+    }
+
+    return { status: 204, body: {} };
+}
+
+test('the remediation commit is made through the API, on a branch created at the base', async () => {
+    const { status, stderr, outputs, calls } = await commitChange({
+        'src/composer.lock': '{"packages":[]}\n',
+        'src/composer.json': '{"require":{}}\n',
+    }, github);
+
+    expect(status, stderr).toBe(0);
+    expect(outputs).toBe(`head_sha=${COMMITTED}\n`);
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual(['POST /repos/zaengle/site/git/refs', 'POST /graphql']);
+    expect(calls[0].body).toEqual({ ref: 'refs/heads/security/patch-7-site-3', sha: 'b'.repeat(40) });
+    const input = (calls[1].body as { variables: { input: Record<string, unknown> } }).variables.input;
+    expect(input.branch).toEqual({ repositoryNameWithOwner: 'zaengle/site', branchName: 'security/patch-7-site-3' });
+    expect(input.expectedHeadOid).toBe('b'.repeat(40));
+    expect(input.message).toEqual({ headline: 'Security: craftcms/cms to 5.8.15 (Phone Home patch 7)' });
+    expect(input.fileChanges).toEqual({
+        additions: [
+            { path: 'src/composer.lock', contents: Buffer.from('{"packages":[]}\n').toString('base64') },
+            { path: 'src/composer.json', contents: Buffer.from('{"require":{}}\n').toString('base64') },
+        ],
+        deletions: [],
+    });
+});
+
+test('a remediation commit GitHub refuses deletes the branch it created', async () => {
+    const { status, stderr, outputs, calls } = await commitChange({ 'composer.lock': '{}\n' }, (call) => (
+        call.url === '/graphql'
+            ? { status: 200, body: { errors: [{ message: 'Expected branch to point to something else' }] } }
+            : github(call)
+    ));
+
+    expect(status).not.toBe(0);
+    expect(stderr).toContain('GitHub refused the commit');
+    expect(outputs).toBe('');
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+        'POST /repos/zaengle/site/git/refs',
+        'POST /graphql',
+        'DELETE /repos/zaengle/site/git/refs/heads/security/patch-7-site-3',
     ]);
+});
+
+test('a remediation branch that cannot be created is not committed to', async () => {
+    const { status, stderr, calls } = await commitChange({ 'composer.lock': '{}\n' }, (call) => (
+        call.url === '/repos/zaengle/site/git/refs' ? { status: 422, body: { message: 'Reference already exists' } } : github(call)
+    ));
+
+    expect(status).not.toBe(0);
+    expect(stderr).toContain('HTTP 422');
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual(['POST /repos/zaengle/site/git/refs']);
+});
+
+test('a remediation commit refuses a path outside the repository', async () => {
+    const { status, stderr, calls } = await commitChange({ '../escape.lock': null }, github);
+
+    expect(status).not.toBe(0);
+    expect(stderr).toContain('is not a path inside the repository');
+    expect(calls).toEqual([]);
 });
 
 function prBody(env: Record<string, string>): string {

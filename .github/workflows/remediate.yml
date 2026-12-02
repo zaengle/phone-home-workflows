@@ -517,23 +517,28 @@ jobs:
           PACKAGE: ${{ inputs.package }}
           VERSION: ${{ inputs.version }}
           PATCH_ID: ${{ inputs.patch_id }}
+          GH_TOKEN: ${{ github.token }}
+        # The branch and its commit are made through GitHub's API (ci/commit-change.sh) rather than
+        # pushed with git, because GitHub signs a commit made that way and a commit pushed from the
+        # runner is unsigned. A repository whose branch rules require signed commits would otherwise
+        # refuse to merge the pull request except by squashing it.
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$BRANCH"
+          # GitHub takes paths relative to the repository root, so the working directory's own place
+          # in the repository is put in front of each.
+          prefix="$(git rev-parse --show-prefix)"
+          files="${prefix}composer.lock"$'\n'"${prefix}composer.json"
           # The project config files resolve-change.sh brought into step with the new schema
           # versions are committed with the lock, so a deploy does not stop on a mismatch.
-          git add composer.lock composer.json
-          if [ -n "$PROJECT_CONFIG_FILES" ]; then
-            # shellcheck disable=SC2086
-            git add -- $PROJECT_CONFIG_FILES
-          fi
+          for file in $PROJECT_CONFIG_FILES; do
+            files="$files"$'\n'"${prefix}${file}"
+          done
           # "patch 90", not "patch #90": GitHub links a bare #90 in a commit message to this
           # repository's own issue or pull request 90, which is not Phone Home's patch.
           # A contract sites rely on; see "What a remediation leaves behind" in tools/site-verification/README.md.
-          git commit -m "Security: $PACKAGE to $VERSION (Phone Home patch $PATCH_ID)"
-          git push --set-upstream origin "$BRANCH"
-          echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          message="Security: $PACKAGE to $VERSION (Phone Home patch $PATCH_ID)"
+          cd "$(git rev-parse --show-toplevel)"
+          BASE_SHA="$(git rev-parse HEAD)" MESSAGE="$message" FILES="$files" \
+            "$GITHUB_WORKSPACE/.phonehome-runner/tools/site-verification/ci/commit-change.sh"
 
   # Waits for the baseline as well as the branch: the environment must be frozen before the branch
   # lands on it, or the comparison is held against a reference that already contains the change.
