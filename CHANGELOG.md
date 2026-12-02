@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.5
+
+This release makes the remediation commit a signed one, so a repository whose branch rules require signed commits can merge a remediation pull request without squashing it. A site moves to it by changing the tag in its callers; the "Upgrading from 1.2.4" section of the README explains how.
+
+### Changed
+
+- `remediate.yml` now creates the remediation branch and its commit through GitHub's API (the `createCommitOnBranch` mutation, in the new `ci/commit-change.sh`) instead of committing and pushing with git. GitHub signs a commit made this way, so the commit is verified, and a repository whose branch rules require signed commits can merge the remediation pull request with a merge commit instead of having to squash it. The branch name, commit message and pull request title are unchanged. A branch the script created is deleted again if GitHub refuses the commit, so a failed run leaves nothing for the next run to resume.
+- The example callers and the README are pinned to `1.2.5`.
+
 ## 1.2.4
 
 This release lets a site keep its HTTP basic credentials in Phone Home instead of in its repository. A site moves to it by changing the tag in its callers, and may then delete its `STAGING_BASIC_AUTH_*` secrets; the "Upgrading from 1.2.3" section of the README explains how.

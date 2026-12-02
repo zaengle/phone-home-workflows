@@ -295,7 +295,7 @@ test('the example callers pin the shared workflows to one release tag, never a b
     const refs = examples.flatMap((text) => [...text.matchAll(/uses: zaengle\/phone-home-workflows\/\.github\/workflows\/[a-z-]+\.yml@(\S+)/g)].map((match) => match[1]));
 
     expect(refs).toHaveLength(3);
-    expect(new Set(refs)).toEqual(new Set(['1.2.4']));
+    expect(new Set(refs)).toEqual(new Set(['1.2.5']));
 });
 
 test('every step that touches composer.json or composer.lock runs inside working_directory', () => {
@@ -311,7 +311,7 @@ test('every step that touches composer.json or composer.lock runs inside working
     }
 
     expect(job('prepare')).toContain('bash "$GITHUB_WORKSPACE/.phonehome-runner/tools/site-verification/ci/resolve-change.sh"');
-    expect(job('push')).toContain('git add composer.lock composer.json');
+    expect(job('push')).toContain('files="${prefix}composer.lock"$\'\\n\'"${prefix}composer.json"');
     expect(remediate).toMatch(/\n {6}working_directory:\n(?: {8}.*\n)*? {8}default: '\.'\n/);
     // The comparison waits for the lock file in the same directory.
     expect(job('verify')).toContain('lock_path: ${{ needs.check.outputs.lock_path }}');
@@ -427,7 +427,7 @@ test('the remediation title and commit message keep the format sites rely on', (
     // Sites recognise a remediation merge from these strings and read the patch, package and version
     // from them. A change here must be deliberate and called out as breaking, not discovered by a site.
     expect(job('pull_request')).toContain("TITLE: 'Security: ${{ inputs.package }} to ${{ inputs.version }}'");
-    expect(job('push')).toContain('git commit -m "Security: $PACKAGE to $VERSION (Phone Home patch $PATCH_ID)"');
+    expect(job('push')).toContain('message="Security: $PACKAGE to $VERSION (Phone Home patch $PATCH_ID)"');
     expect(readFileSync(new URL('../../README.md', import.meta.url).pathname, 'utf8')).toContain('`security/patch-<patch>-site-<site>`');
 });
 
@@ -508,7 +508,8 @@ test('the files Composer changed reach the push job as an artifact, and only tha
     expect(upload).toBe('phonehome-change');
     expect(download).toBe(upload);
     expect(job('push')).toContain('needs: [check, prepare]');
-    expect(jobNames(remediate).filter((name) => job(name).includes('git push --set-upstream'))).toEqual(['push']);
+    expect(jobNames(remediate).filter((name) => job(name).includes('ci/commit-change.sh'))).toEqual(['push']);
+    expect(remediate).not.toContain('git push --set-upstream');
     // Whatever comes after the push waits for it, not for `prepare` alone.
     expect(job('deploy')).toContain("needs.push.result == 'success'");
     expect(job('deploy')).toMatch(/needs: \[[^\]]*\bpush\b[^\]]*\]/);
@@ -954,7 +955,8 @@ const HEAD_SHA = '${{ needs.push.outputs.head_sha || needs.check.outputs.head_sh
 
 test('the commit the run prepared or adopted is published and reaches the deploy, the comparison and the pull request', () => {
     expect(job('push')).toContain('head_sha: ${{ steps.pushed.outputs.head_sha }}');
-    expect(job('push')).toContain('echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"');
+    expect(job('push')).toContain('"$GITHUB_WORKSPACE/.phonehome-runner/tools/site-verification/ci/commit-change.sh"');
+    expect(readFileSync(new URL('../../ci/commit-change.sh', import.meta.url), 'utf8')).toContain('echo "head_sha=$oid" >> "$GITHUB_OUTPUT"');
     expect(job('check')).toContain('head_sha: ${{ steps.branch.outputs.head_sha }}');
 
     // The deploy and the pull request both check the branch still points at it, before they act.
