@@ -13,7 +13,7 @@ The runner reads what to check from the site's [Phone Home plugin](https://githu
 A site calls the workflows from its own repository, pinned to a release tag:
 
 ```yaml
-uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.4
+uses: zaengle/phone-home-workflows/.github/workflows/remediate.yml@1.2.5
 ```
 
 Copy the callers in `tools/site-verification/examples/` to start. Always pin a release tag, never a branch or a commit.
@@ -21,6 +21,12 @@ Copy the callers in `tools/site-verification/examples/` to start. Always pin a r
 Each caller names the GitHub environment in its own repository that may act for the site, through the `environment` input. Every job that obtains a site token from Phone Home runs in that environment, so GitHub applies the environment's deployment branch rules before the job starts, and Phone Home hands the run only the token of the site that environment is linked to. Create the environments before the first run, because GitHub creates an environment a job names with no branch rules when it does not exist yet. The example callers explain how.
 
 The caller also writes its own `verify_origin` (or `origin`) and `dashboard_origin` into its `with:` block, rather than taking them from what a dispatch sends.
+
+## Upgrading from 1.2.4
+
+A site moving from `1.2.4` to `1.2.5` moves the `uses:` line in its `remediate.yml` caller, and both `uses:` lines in its `verify-on-deploy.yml` caller, to `@1.2.5`. Nothing else in the callers has to change.
+
+From `1.2.5`, the remediation commit is made through GitHub's API, which signs it, instead of being pushed with git from the runner. A repository whose branch rules require signed commits can then merge a remediation pull request with a merge commit, where before it had to squash it. The branch name, commit message and pull request title are unchanged.
 
 ## Upgrading from 1.2.3
 
