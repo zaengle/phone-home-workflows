@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A release line tag, starting with `1.2`, which is moved to each new `1.2.Z` release. A site whose callers pin `@1.2` picks up patch releases without changing its callers. Phone Home accepts a run from a line tag only when the commit it is running is a listed release of that line, so this needs a Phone Home release that understands line tags. The README's "Following a release line" section and its release steps explain how the tag is used and moved.
+
 ## 1.2.5
 
 This release makes the remediation commit a signed one, so a repository whose branch rules require signed commits can merge a remediation pull request without squashing it. A site moves to it by changing the tag in its callers; the "Upgrading from 1.2.4" section of the README explains how.
