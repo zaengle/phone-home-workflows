@@ -30,7 +30,7 @@ The `1.2` tag is moved to each new `1.2.Z` release when it is tagged, so a run s
 
 Phone Home still decides which code may collect a site token. It accepts a run from `@1.2` only when the commit the run is executing is the pinned commit of a `1.2.Z` release on its list of allowed releases, so moving the tag to a commit that is not on the list stops every run from that line rather than letting unlisted code in. A site that wants to review each release before it runs should keep pinning the exact version.
 
-A caller that uses both halves of the verification, like `verify-on-deploy.yml`, must name the same tag in both `uses:` lines. When both name a line tag, a release tagged while a run is between the two halves can give the halves different code. The comparison then fails or ends inconclusive, and the next run is unaffected.
+A caller that uses both halves of the verification, like `verify-on-deploy.yml`, must name the same tag in both `uses:` lines. GitHub resolves each `uses:` line to a commit when the run is created, so a run that started before the tag was moved finishes on the release it started with, and both halves of one run use the same release.
 
 Each caller names the GitHub environment in its own repository that may act for the site, through the `environment` input. Every job that obtains a site token from Phone Home runs in that environment, so GitHub applies the environment's deployment branch rules before the job starts, and Phone Home hands the run only the token of the site that environment is linked to. Create the environments before the first run, because GitHub creates an environment a job names with no branch rules when it does not exist yet. The example callers explain how.
 
@@ -104,7 +104,7 @@ npx playwright test -c playwright.unit.config.ts
 2. Update the tag in `tools/site-verification/examples/`, which the tests require to match the release.
 3. Merge to `main`, then tag the merge commit with the bare version, such as `1.0.1`, as a plain (lightweight) tag. GitHub reports an annotated tag's own object id as the workflow's commit, which Phone Home and the runner refuse.
 4. Add the new version and its commit to `PHONE_HOME_WORKFLOW_RELEASES` in Phone Home, and deploy Phone Home.
-5. For a patch release, move the release line's tag to the same commit, again as a plain tag, such as `git tag -f 1.0 1.0.1` and `git push -f origin 1.0`. Do this only after step 4, because a run from the line tag is refused while the commit it points at is not on Phone Home's list. A minor or major release starts a new line tag at its own commit instead.
+5. For a patch release, move the release line's tag to the same commit, again as a plain tag, such as `git tag -f 1.0 '1.0.1^{commit}'` and `git push -f origin 1.0`. The `^{commit}` makes the line tag point at the commit even if the release tag were ever annotated by mistake. Do this only after step 4, because a run from the line tag is refused while the commit it points at is not on Phone Home's list. A minor or major release starts a new line tag at its own commit instead.
 
 The runner reports the version in `package.json` in its User-Agent, so the two must match.
 
